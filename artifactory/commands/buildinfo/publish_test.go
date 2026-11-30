@@ -297,6 +297,52 @@ func TestSetVcsPropsOnArtifacts_LookupFails_Warns(t *testing.T) {
 	assert.Contains(t, warnings[0], "build api down")
 }
 
+// TestSetVcsPropsOnArtifacts_TerminalLookupFailure_StillFallsBack: the first exact search finds every
+// artifact but SetProps fails transiently, and the later exact searches fail. found stays at 2, yet the
+// build lookup must still run because the last lookup failed.
+func TestSetVcsPropsOnArtifacts_TerminalLookupFailure_StillFallsBack(t *testing.T) {
+	setUpCIGitHubEnv(t)
+	zeroRetryDelay(t)
+	buf := captureLog(t)
+
+	mockSM := new(mockServicesManager)
+	var exactCalls int
+	mockSM.On("SearchFiles", matchExactSearch()).Return(searchFunc(func(params services.SearchParams) (*content.ContentReader, error) {
+		exactCalls++
+		if exactCalls <= 2 { // the first attempt searches both paths
+			return newReaderWithItems(t, params.Pattern), nil
+		}
+		return nil, errors.New("search backend down")
+	}), nil)
+	buildApiCalls := stubBuildArtifacts(t, []buildArtifactsResult{{reader: newReaderWithItems(t, "app-1.0.jar", "app-1.0.pom")}})
+	mockSM.On("SetProps", mock.Anything).Return(0, errors.New("500 Internal Server Error")).Once()
+	mockSM.On("SetProps", mock.Anything).Return(2, nil).Once()
+
+	runSetVcsProps(t, mockSM, releaseBuildInfo())
+
+	assert.Equal(t, 1, *buildApiCalls)
+	assert.Empty(t, warnLines(buf))
+}
+
+// TestSetVcsPropsOnArtifacts_BuildLookupExtraItems_CanMaskMiss documents the limit of the raw count:
+// the exact search misses the pom and the build lookup returns an extra item, so the tagged count
+// reaches the total and no warning is logged although the pom stayed untagged.
+func TestSetVcsPropsOnArtifacts_BuildLookupExtraItems_CanMaskMiss(t *testing.T) {
+	setUpCIGitHubEnv(t)
+	zeroRetryDelay(t)
+	buf := captureLog(t)
+
+	mockSM := new(mockServicesManager)
+	mockSM.On("SearchFiles", matchExactSearch()).Return(exactSearchHits(t, jarPath), nil)
+	stubBuildArtifacts(t, []buildArtifactsResult{{reader: newReaderWithItems(t, "app-1.0.jar", "other.jar")}})
+	mockSM.On("SetProps", mock.Anything).Return(1, nil).Once()
+	mockSM.On("SetProps", mock.Anything).Return(2, nil).Once()
+
+	runSetVcsProps(t, mockSM, releaseBuildInfo())
+
+	assert.Empty(t, warnLines(buf))
+}
+
 // TestSetVcsPropsOnArtifacts_PresentAndMissing_BuildLookupOnce: the build lookup serves the missing
 // artifacts and also the short exact search, but it runs only once per publish.
 func TestSetVcsPropsOnArtifacts_PresentAndMissing_BuildLookupOnce(t *testing.T) {

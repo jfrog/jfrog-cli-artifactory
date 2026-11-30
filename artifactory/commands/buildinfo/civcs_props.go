@@ -45,6 +45,8 @@ type propsOutcome struct {
 	tagged int
 	// err is the last lookup or SetProps error. It is nil when the step ended without an error.
 	err error
+	// lookupFailed is true when the last attempt ended in a lookup error rather than a result.
+	lookupFailed bool
 }
 
 // extractArtifactPaths splits build-info artifacts into de-duplicated direct paths
@@ -153,6 +155,7 @@ func setPropsFromSearchWithRetry(sm artifactory.ArtifactoryServicesManager, sear
 			// generic.SearchItems wraps all SearchFiles errors into a generic message,
 			// so HTTP status codes (404, 403) cannot be detected here — always retry.
 			outcome.err = err
+			outcome.lookupFailed = true
 			continue
 		}
 		length, err := reader.Length()
@@ -160,8 +163,10 @@ func setPropsFromSearchWithRetry(sm artifactory.ArtifactoryServicesManager, sear
 			log.Debug("CI VCS: failed to read search result length:", err)
 			closeReader(reader)
 			outcome.err = err
+			outcome.lookupFailed = true
 			continue
 		}
+		outcome.lookupFailed = false
 		outcome.found = max(outcome.found, length)
 		if length == 0 {
 			closeReader(reader)
