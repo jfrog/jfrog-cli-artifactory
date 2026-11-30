@@ -367,8 +367,6 @@ func (bpc *BuildPublishCommand) getNextBuildNumber(buildName string, servicesMan
 // is called at most once per publish. A SetProps failure alone does not trigger the fallback.
 // If fewer artifacts were tagged than the build info lists, one warning is logged with the untagged
 // count, the likely causes and the last error. Never fails the build publish.
-// Note: found and tagged are raw item counts, so a virtual-repo search that returns duplicates, or a
-// lookup that returns extra items, can mask a miss.
 func (bpc *BuildPublishCommand) setVcsPropsOnArtifacts(
 	servicesManager artifactory.ArtifactoryServicesManager,
 	buildInfo *buildinfo.BuildInfo,
@@ -386,11 +384,11 @@ func (bpc *BuildPublishCommand) setVcsPropsOnArtifacts(
 	}
 	props := civcs.GetCIVcsPropsString(searchDir)
 	if props == "" {
-		log.Debug("CI VCS: Empty props string, skipping")
+		log.Debug("VCS: Empty props string, skipping")
 		return
 	}
 	present, missingCount := extractArtifactPaths(buildInfo)
-	log.Debug("CI VCS: Extracted", len(present), "direct paths,", missingCount, "missing OriginalDeploymentRepo")
+	log.Debug("VCS: Extracted", len(present), "direct paths,", missingCount, "missing OriginalDeploymentRepo")
 	total := len(present) + missingCount
 
 	var tagged int
@@ -401,9 +399,9 @@ func (bpc *BuildPublishCommand) setVcsPropsOnArtifacts(
 		outcome := setPropsOnArtifacts(servicesManager, present, props)
 		tagged = outcome.tagged
 		lastErr = outcome.err
-		// Fewer items than requested also covers a failed lookup (nothing found). A SetProps failure
-		// with every item found is not a lookup problem, so the build lookup cannot help.
-		if outcome.found < len(present) {
+		// A SetProps failure with every item found is not a lookup problem, so the build lookup cannot
+		// help. A lookup that failed on its last attempt can, even if an earlier attempt found items.
+		if outcome.found < len(present) || outcome.lookupFailed {
 			log.Debug("CI VCS: exact-path search found", outcome.found, "of", len(present), "artifacts, falling back to the build-artifacts lookup")
 			needBuildLookup = true
 		}
@@ -413,6 +411,9 @@ func (bpc *BuildPublishCommand) setVcsPropsOnArtifacts(
 	if needBuildLookup {
 		outcome := setPropsViaBuildSearch(servicesManager, buildInfo.Name, buildInfo.Number,
 			bpc.buildConfiguration.GetProject(), props)
+		// Limit: tagged is a raw count, not a per-artifact one. The two steps can tag the same artifacts
+		// and the build lookup can return more items than the build info lists, which can hide a missed
+		// artifact. An entry Artifactory does not list gives a false warning.
 		tagged = max(tagged, outcome.tagged)
 		if outcome.err != nil {
 			lastErr = outcome.err

@@ -141,10 +141,10 @@ func TestConstructPresentArtifactPath(t *testing.T) {
 
 func TestExtractArtifactPaths(t *testing.T) {
 	tests := []struct {
-		name            string
-		buildInfo       *buildinfo.BuildInfo
-		expectedPresent []string
-		expectedMissing int
+		name                string
+		buildInfo           *buildinfo.BuildInfo
+		expectedPresent     []string
+		expectedMissing     int
 	}{
 		{
 			name:            "empty build info",
@@ -492,40 +492,10 @@ func TestSetPropsViaBuildSearch_SearchError_Retries(t *testing.T) {
 	}
 }
 
-// TestSetPropsViaBuildSearch_Outcome: the outcome reports how many items the lookup returned,
-// the best SetProps success count over the attempts, and the last error.
+// TestSetPropsViaBuildSearch_Outcome: cases not covered by the setVcsPropsOnArtifacts tests.
 func TestSetPropsViaBuildSearch_Outcome(t *testing.T) {
 	zeroRetryDelay(t)
 	props := "vcs.provider=github"
-
-	t.Run("all tagged", func(t *testing.T) {
-		mockSM := new(mockServicesManager)
-		stubBuildArtifacts(t, []buildArtifactsResult{{reader: newReaderWithItems(t, "a.jar", "a.pom")}})
-		mockSM.On("SetProps", mock.Anything).Return(2, nil)
-
-		outcome := setPropsViaBuildSearch(mockSM, "mybuild", "42", "", props)
-
-		assert.Equal(t, propsOutcome{found: 2, tagged: 2}, outcome)
-	})
-
-	t.Run("partially tagged", func(t *testing.T) {
-		mockSM := new(mockServicesManager)
-		stubBuildArtifacts(t, []buildArtifactsResult{{reader: newReaderWithItems(t, "a.jar", "a.pom")}})
-		mockSM.On("SetProps", mock.Anything).Return(1, nil)
-
-		outcome := setPropsViaBuildSearch(mockSM, "mybuild", "42", "", props)
-
-		assert.Equal(t, propsOutcome{found: 2, tagged: 1}, outcome)
-	})
-
-	t.Run("empty lookup", func(t *testing.T) {
-		mockSM := new(mockServicesManager)
-		stubBuildArtifacts(t, []buildArtifactsResult{{reader: newReaderWithItems(t)}})
-
-		outcome := setPropsViaBuildSearch(mockSM, "mybuild", "42", "", props)
-
-		assert.Equal(t, propsOutcome{}, outcome)
-	})
 
 	t.Run("SetProps keeps failing: best success count and last error are kept", func(t *testing.T) {
 		mockSM := new(mockServicesManager)
@@ -542,19 +512,7 @@ func TestSetPropsViaBuildSearch_Outcome(t *testing.T) {
 		assert.Equal(t, 2, outcome.found)
 		assert.Equal(t, 1, outcome.tagged)
 		assert.EqualError(t, outcome.err, "server error 502")
-	})
-
-	t.Run("SetProps 404 stops at once and reports the error", func(t *testing.T) {
-		mockSM := new(mockServicesManager)
-		calls := stubBuildArtifacts(t, []buildArtifactsResult{{reader: newReaderWithItems(t, "a.jar")}})
-		mockSM.On("SetProps", mock.Anything).Return(0, errors.New("404 Not Found"))
-
-		outcome := setPropsViaBuildSearch(mockSM, "mybuild", "42", "", props)
-
-		assert.Equal(t, 1, *calls)
-		assert.Equal(t, 1, outcome.found)
-		assert.Equal(t, 0, outcome.tagged)
-		assert.EqualError(t, outcome.err, "404 Not Found")
+		assert.False(t, outcome.lookupFailed)
 	})
 
 	t.Run("lookup fails on every attempt", func(t *testing.T) {
@@ -567,9 +525,7 @@ func TestSetPropsViaBuildSearch_Outcome(t *testing.T) {
 
 		outcome := setPropsViaBuildSearch(mockSM, "mybuild", "42", "", props)
 
-		assert.Equal(t, 0, outcome.found)
-		assert.Equal(t, 0, outcome.tagged)
-		assert.EqualError(t, outcome.err, "build api down")
+		assert.Equal(t, propsOutcome{err: errors.New("build api down"), lookupFailed: true}, outcome)
 	})
 
 	t.Run("recovers after a transient lookup error", func(t *testing.T) {
@@ -583,38 +539,6 @@ func TestSetPropsViaBuildSearch_Outcome(t *testing.T) {
 		outcome := setPropsViaBuildSearch(mockSM, "mybuild", "42", "", props)
 
 		assert.Equal(t, propsOutcome{found: 1, tagged: 1}, outcome)
-	})
-
-	t.Run("missing build name or number counts as nothing tagged", func(t *testing.T) {
-		mockSM := new(mockServicesManager)
-		calls := stubBuildArtifacts(t, nil)
-
-		assert.Equal(t, propsOutcome{}, setPropsViaBuildSearch(mockSM, "", "", "", props))
-		assert.Equal(t, propsOutcome{}, setPropsViaBuildSearch(mockSM, "mybuild", "", "", props))
-		assert.Equal(t, 0, *calls)
-	})
-}
-
-// TestSetPropsOnArtifacts_Outcome: the exact-path step reports how many of the requested paths
-// the search returned.
-func TestSetPropsOnArtifacts_Outcome(t *testing.T) {
-	zeroRetryDelay(t)
-
-	t.Run("one of two paths found", func(t *testing.T) {
-		mockSM := new(mockServicesManager)
-		mockSM.On("SearchFiles", matchExactSearch()).Return(exactSearchHits(t, "repo/a.jar"), nil)
-		mockSM.On("SetProps", mock.Anything).Return(1, nil)
-
-		outcome := setPropsOnArtifacts(mockSM, []string{"repo/a.jar", "repo/b.jar"}, "vcs.provider=github")
-
-		assert.Equal(t, propsOutcome{found: 1, tagged: 1}, outcome)
-	})
-
-	t.Run("no paths", func(t *testing.T) {
-		mockSM := new(mockServicesManager)
-
-		assert.Equal(t, propsOutcome{}, setPropsOnArtifacts(mockSM, nil, "vcs.provider=github"))
-		mockSM.AssertNotCalled(t, "SearchFiles")
 	})
 }
 
