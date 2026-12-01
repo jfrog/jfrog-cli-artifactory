@@ -64,11 +64,70 @@ func (labib *localAgentBuildInfoBuilder) Build(module string) (*buildinfo.BuildI
 		log.Warn("Failed to collect build-info. No layer(s) was found for image:'" + labib.buildInfoBuilder.image.name + "'. Hint, try to delete the image from the local cache and rerun the command")
 		log.Debug(err.Error())
 		return nil, nil
-	} else {
-		log.Debug("Found manifest.json with the following layers to create build-info:", candidateLayers)
 	}
+	if manifest == nil {
+		// A pushed manifest list (OCI index): the tag folder holds list.manifest.json, which references the image manifests.
+		return labib.buildFromFatManifest(candidateLayers, module)
+	}
+	log.Debug("Found manifest.json with the following layers to create build-info:", candidateLayers)
 	// Create build-info from search results.
 	return labib.buildInfoBuilder.createBuildInfo(labib.commandType, manifest, candidateLayers, module)
+}
+
+// Create the build-info of a pushed manifest list (OCI index), e.g. an image built by Docker 29 with a provenance attestation.
+// It holds list.manifest.json, and every manifest it references with its layers.
+func (labib *localAgentBuildInfoBuilder) buildFromFatManifest(tagFolderResults map[string]*utils.ResultItem, module string) (*buildinfo.BuildInfo, error) {
+	builder := labib.buildInfoBuilder
+	fatManifestResult := tagFolderResults[FatManifestJsonFile]
+	fatManifest, err := getFatManifest(tagFolderResults, builder.serviceManager, builder.repositoryDetails.key)
+	if err != nil {
+		return nil, err
+	}
+	candidateImages, err := searchFatManifestPlatformImages(fatManifestResult, fatManifest, builder.serviceManager)
+	if err != nil {
+		return nil, err
+	}
+	verified, err := labib.verifyFatManifest(fatManifest, candidateImages)
+	if err != nil {
+		return nil, err
+	}
+	if !verified {
+		log.Warn("Failed to collect build-info. The manifest list of image:'" + builder.image.name + "' in Artifactory doesn't hold the local image. Hint, make sure the tag wasn't pushed again by someone else and rerun the command")
+		return nil, nil
+	}
+	log.Debug("Found list.manifest.json with the following image manifests to create build-info:", candidateImages)
+	return builder.createMultiPlatformBuildInfo(fatManifest, fatManifestResult, candidateImages, module)
+}
+
+// Verify that the manifest list holds the local image: the manifest of the local platform must have the local image id
+// as its config digest. Without a local image id, the config digest of that manifest is adopted, as for a single manifest.
+func (labib *localAgentBuildInfoBuilder) verifyFatManifest(fatManifest *FatManifest, candidateImages map[string][]*utils.ResultItem) (bool, error) {
+	if fatManifest == nil {
+		return false, nil
+	}
+	imageOs, imageArch, err := labib.containerManager.OsCompatibility(labib.buildInfoBuilder.image)
+	if err != nil {
+		return false, err
+	}
+	digest := searchManifestDigest(imageOs, imageArch, fatManifest.Manifests)
+	if digest == "" {
+		log.Debug("Couldn't find a manifest for " + imageOs + "/" + imageArch + " in list.manifest.json")
+		return false, nil
+	}
+	var platformManifest *manifest
+	for _, item := range candidateImages[digest] {
+		if item.Name == ManifestJsonFile {
+			if err = downloadLayer(*item, &platformManifest, labib.buildInfoBuilder.serviceManager, labib.buildInfoBuilder.repositoryDetails.key); err != nil {
+				return false, err
+			}
+			break
+		}
+	}
+	if platformManifest == nil {
+		log.Debug("Couldn't find manifest.json of " + digest + " in Artifactory")
+		return false, nil
+	}
+	return labib.resolveAndVerifyManifest(platformManifest), nil
 }
 
 func (labib *localAgentBuildInfoBuilder) handleImageByDigest() (*buildinfo.BuildInfo, error) {
@@ -121,6 +180,11 @@ func (labib *localAgentBuildInfoBuilder) searchImage() (map[string]*utils.Result
 		}
 		if manifest != nil && labib.resolveAndVerifyManifest(manifest) {
 			return resultMap, manifest, nil
+		}
+		if manifest == nil && labib.commandType == Push && resultMap[FatManifestJsonFile] != nil {
+			// The pushed tag is a manifest list. Its manifests are searched and verified by buildFromFatManifest.
+			log.Debug("Found list.manifest.json (manifest list) for the pushed image")
+			return resultMap, nil, nil
 		}
 	}
 	return nil, nil, errorutils.CheckErrorf(imageNotFoundErrorMessage, labib.buildInfoBuilder.image.name)
