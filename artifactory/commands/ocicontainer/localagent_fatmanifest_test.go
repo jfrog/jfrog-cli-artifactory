@@ -247,7 +247,9 @@ func TestBuildSingleManifestPush(t *testing.T) {
 	require.NotNil(t, buildInfo)
 	require.Len(t, buildInfo.Modules, 1)
 	assert.Equal(t, "app:1", buildInfo.Modules[0].Id)
-	assert.Equal(t, localConfigSha, buildInfo.Modules[0].Properties.(map[string]string)["docker.image.id"])
+	properties, ok := buildInfo.Modules[0].Properties.(map[string]string)
+	require.True(t, ok)
+	assert.Equal(t, localConfigSha, properties["docker.image.id"])
 	assert.Equal(t, []string{ManifestJsonFile, digestToLayer(localConfigSha), "sha256__layer1"}, artifactNames(buildInfo.Modules[0]))
 	// No manifest list, so there is no AQL search of platform folders.
 	assert.Empty(t, manager.queries)
