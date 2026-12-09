@@ -553,6 +553,9 @@ func (builder *buildInfoBuilder) createMultiPlatformBuildInfo(fatManifest *FatMa
 			Parent:    imageLongNameWithoutRepo,
 		})
 	}
+	if builder.skipTaggingLayers {
+		return buildInfo, nil
+	}
 	return buildInfo, setBuildProperties(builder.workingDirectory, builder.buildName, builder.buildNumber, builder.project, builder.imageLayers, builder.serviceManager, builder.repositoryDetails.key, &builder.repositoryDetails)
 }
 

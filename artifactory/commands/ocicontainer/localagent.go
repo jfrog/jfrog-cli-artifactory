@@ -64,11 +64,95 @@ func (labib *localAgentBuildInfoBuilder) Build(module string) (*buildinfo.BuildI
 		log.Warn("Failed to collect build-info. No layer(s) was found for image:'" + labib.buildInfoBuilder.image.name + "'. Hint, try to delete the image from the local cache and rerun the command")
 		log.Debug(err.Error())
 		return nil, nil
-	} else {
-		log.Debug("Found manifest.json with the following layers to create build-info:", candidateLayers)
 	}
+	if manifest == nil {
+		// A pushed manifest list (OCI index): the tag folder holds list.manifest.json, which references the image manifests.
+		return labib.buildFromFatManifest(candidateLayers, module)
+	}
+	log.Debug("Found manifest.json with the following layers to create build-info:", candidateLayers)
 	// Create build-info from search results.
 	return labib.buildInfoBuilder.createBuildInfo(labib.commandType, manifest, candidateLayers, module)
+}
+
+// Create the build-info of a pushed manifest list (OCI index), e.g. an image built by Docker 29 with a provenance attestation.
+// It holds list.manifest.json, and every manifest it references with its layers.
+// As for a single manifest, a failure to find or verify the image is a warning and no build-info is created.
+func (labib *localAgentBuildInfoBuilder) buildFromFatManifest(tagFolderResults map[string]*utils.ResultItem, module string) (*buildinfo.BuildInfo, error) {
+	builder := labib.buildInfoBuilder
+	fatManifestResult := tagFolderResults[FatManifestJsonFile]
+	fatManifest, candidateImages, reason := labib.searchFatManifestImages(tagFolderResults)
+	if reason == "" {
+		reason = labib.verifyFatManifest(fatManifest, candidateImages)
+	}
+	if reason != "" {
+		log.Warn("Failed to collect build-info for image:'" + builder.image.name + "'. " + reason)
+		return nil, nil
+	}
+	log.Debug("Found list.manifest.json with the following image manifests to create build-info:", candidateImages)
+	return builder.createMultiPlatformBuildInfo(fatManifest, fatManifestResult, candidateImages, module)
+}
+
+// Read the manifest list and search the manifests it references.
+// Returns the reason when the list can't be read, or when one of its manifests isn't in Artifactory.
+func (labib *localAgentBuildInfoBuilder) searchFatManifestImages(tagFolderResults map[string]*utils.ResultItem) (*FatManifest, map[string][]*utils.ResultItem, string) {
+	builder := labib.buildInfoBuilder
+	fatManifest, err := getFatManifest(tagFolderResults, builder.serviceManager, builder.repositoryDetails.key)
+	if err != nil || fatManifest == nil {
+		logDebugError(err)
+		return nil, nil, "Couldn't read list.manifest.json from Artifactory"
+	}
+	candidateImages, err := searchFatManifestPlatformImages(tagFolderResults[FatManifestJsonFile], fatManifest, builder.serviceManager)
+	if err != nil {
+		logDebugError(err)
+		return nil, nil, "Couldn't search the manifests of list.manifest.json in Artifactory"
+	}
+	// A missing manifest would give a module without artifacts, and promotion would copy only part of the image.
+	for _, platformManifest := range fatManifest.Manifests {
+		if findManifestJson(candidateImages[platformManifest.Digest]) == nil {
+			return nil, nil, "Manifest " + platformManifest.Digest + " of list.manifest.json wasn't found in Artifactory"
+		}
+	}
+	return fatManifest, candidateImages, ""
+}
+
+// Verify that the manifest list holds the local image: the manifest of the local platform must have the local image id
+// as its config digest. Without a local image id, the config digest of that manifest is adopted, as for a single manifest.
+// Returns the reason when the local image isn't verified.
+func (labib *localAgentBuildInfoBuilder) verifyFatManifest(fatManifest *FatManifest, candidateImages map[string][]*utils.ResultItem) string {
+	builder := labib.buildInfoBuilder
+	imageOs, imageArch, err := labib.containerManager.OsCompatibility(builder.image)
+	if err != nil {
+		logDebugError(err)
+		return "Couldn't get the platform of the local image"
+	}
+	digest := searchManifestDigest(imageOs, imageArch, fatManifest.Manifests)
+	if digest == "" {
+		return "Platform " + imageOs + "/" + imageArch + " of the local image isn't in the pushed list.manifest.json"
+	}
+	var platformManifest *manifest
+	if err = downloadLayer(*findManifestJson(candidateImages[digest]), &platformManifest, builder.serviceManager, builder.repositoryDetails.key); err != nil || platformManifest == nil {
+		logDebugError(err)
+		return "Couldn't download manifest " + digest + " from Artifactory"
+	}
+	if !labib.resolveAndVerifyManifest(platformManifest) {
+		return "The config digest of manifest " + digest + " differs from the local image id. Hint, make sure the tag wasn't pushed again by someone else and rerun the command"
+	}
+	return ""
+}
+
+func findManifestJson(items []*utils.ResultItem) *utils.ResultItem {
+	for _, item := range items {
+		if item.Name == ManifestJsonFile {
+			return item
+		}
+	}
+	return nil
+}
+
+func logDebugError(err error) {
+	if err != nil {
+		log.Debug(err.Error())
+	}
 }
 
 func (labib *localAgentBuildInfoBuilder) handleImageByDigest() (*buildinfo.BuildInfo, error) {
@@ -121,6 +205,13 @@ func (labib *localAgentBuildInfoBuilder) searchImage() (map[string]*utils.Result
 		}
 		if manifest != nil && labib.resolveAndVerifyManifest(manifest) {
 			return resultMap, manifest, nil
+		}
+		if manifest == nil && labib.commandType == Push && resultMap[FatManifestJsonFile] != nil {
+			// The pushed tag is a manifest list. Its manifests are searched and verified by buildFromFatManifest.
+			// It isn't verified here, so a stale list under an earlier path pattern would be used. Push writes one path only,
+			// so this isn't expected.
+			log.Debug("Found list.manifest.json (manifest list) for the pushed image")
+			return resultMap, nil, nil
 		}
 	}
 	return nil, nil, errorutils.CheckErrorf(imageNotFoundErrorMessage, labib.buildInfoBuilder.image.name)
