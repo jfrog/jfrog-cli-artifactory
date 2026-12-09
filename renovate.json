@@ -1,7 +1,9 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": "Keep the go line in go.mod equal to the Go version of jfrog-cli (RTECO-0000).",
-  "enabledManagers": ["custom.regex"],
+  "enabledManagers": [
+    "custom.regex"
+  ],
   "dependencyDashboard": false,
   "semanticCommits": "disabled",
   "branchPrefix": "RTECO-0000-renovate-",
@@ -18,8 +20,12 @@
   "customManagers": [
     {
       "customType": "regex",
-      "managerFilePatterns": ["/^go\\.mod$/"],
-      "matchStrings": ["\\ngo (?<currentValue>\\d+\\.\\d+\\.\\d+)\\n"],
+      "managerFilePatterns": [
+        "/^go\\.mod$/"
+      ],
+      "matchStrings": [
+        "\\ngo (?<currentValue>\\d+\\.\\d+\\.\\d+)\\n"
+      ],
       "depNameTemplate": "jfrog-cli-go",
       "datasourceTemplate": "custom.jfrog-cli-go",
       "versioningTemplate": "semver"
@@ -27,12 +33,15 @@
   ],
   "packageRules": [
     {
-      "matchDatasources": ["custom.jfrog-cli-go"],
+      "matchDatasources": [
+        "custom.jfrog-cli-go"
+      ],
       "extractVersion": "^go (?<version>\\d+\\.\\d+\\.\\d+)$",
-      "labels": ["safe to test", "ignore for release"],
-      "automerge": true,
-      "automergeType": "pr",
-      "platformAutomerge": true
+      "labels": [
+        "safe to test",
+        "ignore for release"
+      ],
+      "automerge": false
     }
   ]
 }
