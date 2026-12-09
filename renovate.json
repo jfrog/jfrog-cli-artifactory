@@ -1,0 +1,60 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Keep every Go version line (go.mod and the go-version value in workflows) equal to the Go version of jfrog-cli (RTECO-0000).",
+  "enabledManagers": [
+    "custom.regex"
+  ],
+  "dependencyDashboard": false,
+  "semanticCommits": "disabled",
+  "branchPrefix": "RTECO-0000-renovate-",
+  "commitMessagePrefix": "RTECO-0000 -",
+  "commitMessageAction": "Bump",
+  "commitMessageTopic": "Go",
+  "prConcurrentLimit": 1,
+  "customDatasources": {
+    "jfrog-cli-go": {
+      "defaultRegistryUrlTemplate": "https://raw.githubusercontent.com/jfrog/jfrog-cli/master/go.mod",
+      "format": "plain"
+    }
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^go\\.mod$/"
+      ],
+      "matchStrings": [
+        "\\ngo (?<currentValue>\\d+\\.\\d+\\.\\d+)\\n"
+      ],
+      "depNameTemplate": "jfrog-cli-go",
+      "datasourceTemplate": "custom.jfrog-cli-go",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "go-version: ['\"]?(?<currentValue>\\d+\\.\\d+(?:\\.\\d+)?)['\"]?"
+      ],
+      "depNameTemplate": "jfrog-cli-go",
+      "datasourceTemplate": "custom.jfrog-cli-go",
+      "versioningTemplate": "semver-coerced"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchDatasources": [
+        "custom.jfrog-cli-go"
+      ],
+      "extractVersion": "^go (?<version>\\d+\\.\\d+\\.\\d+)$",
+      "labels": [
+        "safe to test",
+        "ignore for release"
+      ],
+      "automerge": false,
+      "groupName": "go version"
+    }
+  ]
+}
