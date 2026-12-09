@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Keep the go line in go.mod equal to the Go version of jfrog-cli (RTECO-0000).",
+  "description": "Keep every Go version line (go.mod and the go-version value in workflows) equal to the Go version of jfrog-cli (RTECO-0000).",
   "enabledManagers": [
     "custom.regex"
   ],
@@ -29,6 +29,18 @@
       "depNameTemplate": "jfrog-cli-go",
       "datasourceTemplate": "custom.jfrog-cli-go",
       "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "go-version: ['\"]?(?<currentValue>\\d+\\.\\d+(?:\\.\\d+)?)['\"]?"
+      ],
+      "depNameTemplate": "jfrog-cli-go",
+      "datasourceTemplate": "custom.jfrog-cli-go",
+      "versioningTemplate": "semver-coerced"
     }
   ],
   "packageRules": [
@@ -41,7 +53,8 @@
         "safe to test",
         "ignore for release"
       ],
-      "automerge": false
+      "automerge": false,
+      "groupName": "go version"
     }
   ]
 }
