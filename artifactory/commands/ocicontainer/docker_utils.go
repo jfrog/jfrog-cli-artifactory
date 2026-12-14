@@ -157,7 +157,12 @@ func SearchManifestPathByDigest(repo, digest string, serviceManager artifactory.
 
 // modifyPathForRemoteRepo adds library/ prefix and converts sha256: to sha256__
 func modifyPathForRemoteRepo(path string) string {
-	return fmt.Sprintf("%s/%s", remoteRepoLibraryPrefix, strings.Replace(path, sha256Prefix, sha256RemoteFormat, 1))
+	return fmt.Sprintf("%s/%s", remoteRepoLibraryPrefix, convertShaForRemoteRepo(path))
+}
+
+// convertShaForRemoteRepo converts sha256: to sha256__, the folder format of remote repository caches
+func convertShaForRemoteRepo(path string) string {
+	return strings.Replace(path, sha256Prefix, sha256RemoteFormat, 1)
 }
 
 // normalizeLayerSha removes sha256: or sha256__ prefix if present, returning just the hex digest
