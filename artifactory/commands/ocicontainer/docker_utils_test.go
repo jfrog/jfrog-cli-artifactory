@@ -437,18 +437,34 @@ func TestApplyRepoTypeModifications(t *testing.T) {
 			expected:    []string{"nginx/latest"},
 		},
 		{
+			// Docker Hub remote under library/, then a smart remote (proxying another Artifactory) without it.
 			name:        "remote repository",
 			repoType:    "remote",
 			basePath:    "nginx/sha256:abc123",
-			expectedLen: 1,
-			expected:    []string{"library/nginx/sha256__abc123"},
+			expectedLen: 2,
+			expected:    []string{"library/nginx/sha256__abc123", "nginx/sha256__abc123"},
+		},
+		{
+			name:        "remote repository with tag path",
+			repoType:    "remote",
+			basePath:    "nginx/latest",
+			expectedLen: 2,
+			expected:    []string{"library/nginx/latest", "nginx/latest"},
 		},
 		{
 			name:        "virtual repository",
 			repoType:    "virtual",
 			basePath:    "nginx/sha256:abc123",
+			expectedLen: 3,
+			expected:    []string{"library/nginx/sha256__abc123", "nginx/sha256__abc123", "nginx/sha256:abc123"},
+		},
+		{
+			// The remote path without library/ is the local path, so it is searched once.
+			name:        "virtual repository with tag path",
+			repoType:    "virtual",
+			basePath:    "nginx/latest",
 			expectedLen: 2,
-			expected:    []string{"library/nginx/sha256__abc123", "nginx/sha256:abc123"},
+			expected:    []string{"library/nginx/latest", "nginx/latest"},
 		},
 	}
 
