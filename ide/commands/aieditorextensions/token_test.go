@@ -26,7 +26,9 @@ func newTokenServer(t *testing.T, wantRepoKey string, respondWith generateTokenR
 		}
 		w.WriteHeader(status)
 		if respondWith.ReferenceToken != "" || respondWith.RepoKey != "" {
-			_ = json.NewEncoder(w).Encode(respondWith)
+			if err := json.NewEncoder(w).Encode(respondWith); err != nil {
+				t.Errorf("encoding the response: %v", err)
+			}
 		}
 	}))
 }

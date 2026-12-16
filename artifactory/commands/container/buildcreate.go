@@ -1,6 +1,7 @@
 package container
 
 import (
+	"fmt"
 	"strings"
 
 	container "github.com/jfrog/jfrog-cli-artifactory/artifactory/commands/ocicontainer"
@@ -76,7 +77,7 @@ func (bdc *BuildDockerCreateCommand) Run() error {
 			repo = fallbackRepo
 		} else {
 			// Repository extracted from image name takes precedence over the mandatory CLI argument
-			log.Debug("Repository extracted from image name '%s': '%s'. The mandatory repository CLI argument is not used.", image.Name(), repo)
+			log.Debug(fmt.Sprintf("Repository extracted from image name '%s': '%s'. The mandatory repository CLI argument is not used.", image.Name(), repo))
 		}
 
 		builder, err := container.NewRemoteAgentBuildInfoBuilder(image, repo, buildName, buildNumber, project, serviceManager, bdc.manifestSha256, bdc.workingDirectory)
