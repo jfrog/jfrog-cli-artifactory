@@ -3,7 +3,6 @@ package buildinfo
 import (
 	"errors"
 	"testing"
-	"time"
 
 	buildinfo "github.com/jfrog/build-info-go/entities"
 	"github.com/jfrog/jfrog-client-go/artifactory"
@@ -11,6 +10,7 @@ import (
 	"github.com/jfrog/jfrog-client-go/utils/io/content"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func TestBuildSpecFromPaths(t *testing.T) {
@@ -210,6 +210,49 @@ func TestExtractArtifactPaths(t *testing.T) {
 			expectedMissing: 1,
 		},
 		{
+			name: "duplicate paths are returned once in first-seen order",
+			buildInfo: &buildinfo.BuildInfo{
+				Modules: []buildinfo.Module{
+					{Artifacts: []buildinfo.Artifact{
+						{OriginalDeploymentRepo: "repo1", Path: "path/file1.jar"},
+						{OriginalDeploymentRepo: "repo1", Path: "path/file2.jar"},
+					}},
+					{Artifacts: []buildinfo.Artifact{
+						{OriginalDeploymentRepo: "repo1", Path: "path/file1.jar"},
+						{Path: "path/file3.jar"},
+						{Path: "path/file3.jar"},
+					}},
+				},
+			},
+			expectedPresent: []string{"repo1/path/file1.jar", "repo1/path/file2.jar"},
+			expectedMissing: 1,
+		},
+		{
+			name: "same artifact without OriginalDeploymentRepo in two modules is counted once",
+			buildInfo: &buildinfo.BuildInfo{
+				Modules: []buildinfo.Module{
+					{Artifacts: []buildinfo.Artifact{{Path: "path/file1.jar", Name: "file1.jar"}}},
+					{Artifacts: []buildinfo.Artifact{{Path: "path/file1.jar", Name: "file1.jar"}}},
+				},
+			},
+			expectedPresent: nil,
+			expectedMissing: 1,
+		},
+		{
+			name: "missing artifacts differing in name or path are counted separately",
+			buildInfo: &buildinfo.BuildInfo{
+				Modules: []buildinfo.Module{
+					{Artifacts: []buildinfo.Artifact{
+						{Path: "path/file1.jar", Name: "file1.jar"},
+						{Path: "path/file1.jar", Name: "file1.pom"},
+						{Path: "other/file1.jar", Name: "file1.jar"},
+					}},
+				},
+			},
+			expectedPresent: nil,
+			expectedMissing: 3,
+		},
+		{
 			name: "virtual repo path",
 			buildInfo: &buildinfo.BuildInfo{
 				Modules: []buildinfo.Module{
@@ -307,8 +350,9 @@ func (e *mockError) Error() string {
 // zeroRetryDelay sets retryDelayBase to 0 for the duration of the test to avoid real-time waits.
 func zeroRetryDelay(t *testing.T) {
 	t.Helper()
+	previous := retryDelayBase
 	retryDelayBase = 0
-	t.Cleanup(func() { retryDelayBase = time.Second })
+	t.Cleanup(func() { retryDelayBase = previous })
 }
 
 // stubBuildArtifacts substitutes the build-artifacts API resolver for the duration of the test.
@@ -446,4 +490,75 @@ func TestSetPropsViaBuildSearch_SearchError_Retries(t *testing.T) {
 			mockSM.AssertNotCalled(t, "SetProps")
 		})
 	}
+}
+
+// TestSetPropsViaBuildSearch_Outcome: cases not covered by the setVcsPropsOnArtifacts tests.
+func TestSetPropsViaBuildSearch_Outcome(t *testing.T) {
+	zeroRetryDelay(t)
+	props := "vcs.provider=github"
+
+	t.Run("SetProps keeps failing: best success count and last error are kept", func(t *testing.T) {
+		mockSM := new(mockServicesManager)
+		var results []buildArtifactsResult
+		for i := 0; i < maxRetries; i++ {
+			results = append(results, buildArtifactsResult{reader: newReaderWithItems(t, "a.jar", "a.pom")})
+		}
+		stubBuildArtifacts(t, results)
+		mockSM.On("SetProps", mock.Anything).Return(1, errors.New("server error 500")).Once()
+		mockSM.On("SetProps", mock.Anything).Return(0, errors.New("server error 502")).Twice()
+
+		outcome := setPropsViaBuildSearch(mockSM, "mybuild", "42", "", props)
+
+		assert.Equal(t, 2, outcome.found)
+		assert.Equal(t, 1, outcome.tagged)
+		assert.EqualError(t, outcome.err, "server error 502")
+		assert.False(t, outcome.lookupFailed)
+	})
+
+	t.Run("lookup fails on every attempt", func(t *testing.T) {
+		mockSM := new(mockServicesManager)
+		var results []buildArtifactsResult
+		for i := 0; i < maxRetries; i++ {
+			results = append(results, buildArtifactsResult{err: errors.New("build api down")})
+		}
+		stubBuildArtifacts(t, results)
+
+		outcome := setPropsViaBuildSearch(mockSM, "mybuild", "42", "", props)
+
+		assert.Equal(t, propsOutcome{err: errors.New("build api down"), lookupFailed: true}, outcome)
+	})
+
+	t.Run("recovers after a transient lookup error", func(t *testing.T) {
+		mockSM := new(mockServicesManager)
+		stubBuildArtifacts(t, []buildArtifactsResult{
+			{err: errors.New("transient timeout")},
+			{reader: newReaderWithItems(t, "a.jar")},
+		})
+		mockSM.On("SetProps", mock.Anything).Return(1, nil)
+
+		outcome := setPropsViaBuildSearch(mockSM, "mybuild", "42", "", props)
+
+		assert.Equal(t, propsOutcome{found: 1, tagged: 1}, outcome)
+	})
+}
+
+// TestSetPropsFromSearchWithRetry_ClosesReaderReturnedWithError: generic.SearchItems can return a
+// merged reader together with an error; the reader's file must not be leaked.
+func TestSetPropsFromSearchWithRetry_ClosesReaderReturnedWithError(t *testing.T) {
+	zeroRetryDelay(t)
+
+	mockSM := new(mockServicesManager)
+	var filePaths []string
+	outcome := setPropsFromSearchWithRetry(mockSM, func() (*content.ContentReader, error) {
+		reader := newReaderWithItems(t, "a.jar")
+		filePaths = append(filePaths, reader.GetFilesPaths()...)
+		return reader, errors.New("operation finished with errors")
+	}, "vcs.provider=github")
+
+	require.Len(t, filePaths, maxRetries)
+	for _, filePath := range filePaths {
+		assert.NoFileExists(t, filePath, "the reader returned together with an error must be closed")
+	}
+	assert.EqualError(t, outcome.err, "operation finished with errors")
+	mockSM.AssertNotCalled(t, "SetProps")
 }
