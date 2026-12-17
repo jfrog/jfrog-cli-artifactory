@@ -1,11 +1,14 @@
 package container
 
 import (
+	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/jfrog/jfrog-cli-artifactory/artifactory/commands/ocicontainer"
 	servicesutils "github.com/jfrog/jfrog-client-go/artifactory/services/utils"
 	clientutils "github.com/jfrog/jfrog-client-go/utils"
+	"github.com/jfrog/jfrog-client-go/utils/errorutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -83,4 +86,25 @@ func TestLayersMapToFileTransferDetails(t *testing.T) {
 		{TargetPath: "docker-local/img/sha256:aaa/manifest.json", RtUrl: "https://acme.jfrog.io/artifactory/", Sha256: "from-field"},
 		{TargetPath: "docker-local/img/1/list.manifest.json", RtUrl: "https://acme.jfrog.io/artifactory/", Sha256: "from-property"},
 	}, details)
+}
+
+func TestHandleBuildInfoError(t *testing.T) {
+	xrayBlocked := &errorutils.HttpResponseError{StatusCode: http.StatusForbidden, Status: "403 Forbidden",
+		Body: []byte("download blocking policy configured in Xray")}
+	otherErr := errors.New("some other error")
+
+	t.Run("flag set skips build-info on xray block", func(t *testing.T) {
+		pc := NewPushCommand(ocicontainer.DockerClient).SetSkipBuildInfoOnXrayBlock(true)
+		assert.NoError(t, pc.handleBuildInfoError(xrayBlocked))
+	})
+	t.Run("flag not set fails with a hint", func(t *testing.T) {
+		err := NewPushCommand(ocicontainer.DockerClient).handleBuildInfoError(xrayBlocked)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--"+SkipBuildInfoOnXrayBlockFlag)
+		assert.ErrorIs(t, err, xrayBlocked)
+	})
+	t.Run("other errors are returned unchanged", func(t *testing.T) {
+		pc := NewPushCommand(ocicontainer.DockerClient).SetSkipBuildInfoOnXrayBlock(true)
+		assert.Equal(t, otherErr, pc.handleBuildInfoError(otherErr))
+	})
 }

@@ -61,6 +61,10 @@ func (labib *localAgentBuildInfoBuilder) Build(module string) (*buildinfo.BuildI
 	// Search for image build-info.
 	candidateLayers, manifest, err := labib.searchImage()
 	if err != nil {
+		if IsXrayDownloadBlockedError(err) {
+			// The image is in Artifactory, but Xray blocks reading it. The caller decides whether this fails the command.
+			return nil, err
+		}
 		log.Warn("Failed to collect build-info. No layer(s) was found for image:'" + labib.buildInfoBuilder.image.name + "'. Hint, try to delete the image from the local cache and rerun the command")
 		log.Debug(err.Error())
 		return nil, nil
@@ -77,12 +81,16 @@ func (labib *localAgentBuildInfoBuilder) Build(module string) (*buildinfo.BuildI
 // Create the build-info of a pushed manifest list (OCI index), e.g. an image built by Docker 29 with a provenance attestation.
 // It holds list.manifest.json, and every manifest it references with its layers.
 // As for a single manifest, a failure to find or verify the image is a warning and no build-info is created.
+// An Xray policy that blocks reading the manifests is returned as an error, as for a single manifest.
 func (labib *localAgentBuildInfoBuilder) buildFromFatManifest(tagFolderResults map[string]*utils.ResultItem, module string) (*buildinfo.BuildInfo, error) {
 	builder := labib.buildInfoBuilder
 	fatManifestResult := tagFolderResults[FatManifestJsonFile]
-	fatManifest, candidateImages, reason := labib.searchFatManifestImages(tagFolderResults)
-	if reason == "" {
-		reason = labib.verifyFatManifest(fatManifest, candidateImages)
+	fatManifest, candidateImages, reason, err := labib.searchFatManifestImages(tagFolderResults)
+	if err == nil && reason == "" {
+		reason, err = labib.verifyFatManifest(fatManifest, candidateImages)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if reason != "" {
 		log.Warn("Failed to collect build-info for image:'" + builder.image.name + "'. " + reason)
@@ -94,50 +102,58 @@ func (labib *localAgentBuildInfoBuilder) buildFromFatManifest(tagFolderResults m
 
 // Read the manifest list and search the manifests it references.
 // Returns the reason when the list can't be read, or when one of its manifests isn't in Artifactory.
-func (labib *localAgentBuildInfoBuilder) searchFatManifestImages(tagFolderResults map[string]*utils.ResultItem) (*FatManifest, map[string][]*utils.ResultItem, string) {
+// Returns an error only when an Xray policy blocks reading the list.
+func (labib *localAgentBuildInfoBuilder) searchFatManifestImages(tagFolderResults map[string]*utils.ResultItem) (*FatManifest, map[string][]*utils.ResultItem, string, error) {
 	builder := labib.buildInfoBuilder
 	fatManifest, err := getFatManifest(tagFolderResults, builder.serviceManager, builder.repositoryDetails.key)
+	if IsXrayDownloadBlockedError(err) {
+		return nil, nil, "", err
+	}
 	if err != nil || fatManifest == nil {
 		logDebugError(err)
-		return nil, nil, "Couldn't read list.manifest.json from Artifactory"
+		return nil, nil, "Couldn't read list.manifest.json from Artifactory", nil
 	}
 	candidateImages, err := searchFatManifestPlatformImages(tagFolderResults[FatManifestJsonFile], fatManifest, builder.serviceManager)
 	if err != nil {
 		logDebugError(err)
-		return nil, nil, "Couldn't search the manifests of list.manifest.json in Artifactory"
+		return nil, nil, "Couldn't search the manifests of list.manifest.json in Artifactory", nil
 	}
 	// A missing manifest would give a module without artifacts, and promotion would copy only part of the image.
 	for _, platformManifest := range fatManifest.Manifests {
 		if findManifestJson(candidateImages[platformManifest.Digest]) == nil {
-			return nil, nil, "Manifest " + platformManifest.Digest + " of list.manifest.json wasn't found in Artifactory"
+			return nil, nil, "Manifest " + platformManifest.Digest + " of list.manifest.json wasn't found in Artifactory", nil
 		}
 	}
-	return fatManifest, candidateImages, ""
+	return fatManifest, candidateImages, "", nil
 }
 
 // Verify that the manifest list holds the local image: the manifest of the local platform must have the local image id
 // as its config digest. Without a local image id, the config digest of that manifest is adopted, as for a single manifest.
-// Returns the reason when the local image isn't verified.
-func (labib *localAgentBuildInfoBuilder) verifyFatManifest(fatManifest *FatManifest, candidateImages map[string][]*utils.ResultItem) string {
+// Returns the reason when the local image isn't verified, and an error only when an Xray policy blocks reading the manifest.
+func (labib *localAgentBuildInfoBuilder) verifyFatManifest(fatManifest *FatManifest, candidateImages map[string][]*utils.ResultItem) (string, error) {
 	builder := labib.buildInfoBuilder
 	imageOs, imageArch, err := labib.containerManager.OsCompatibility(builder.image)
 	if err != nil {
 		logDebugError(err)
-		return "Couldn't get the platform of the local image"
+		return "Couldn't get the platform of the local image", nil
 	}
 	digest := searchManifestDigest(imageOs, imageArch, fatManifest.Manifests)
 	if digest == "" {
-		return "Platform " + imageOs + "/" + imageArch + " of the local image isn't in the pushed list.manifest.json"
+		return "Platform " + imageOs + "/" + imageArch + " of the local image isn't in the pushed list.manifest.json", nil
 	}
 	var platformManifest *manifest
-	if err = downloadLayer(*findManifestJson(candidateImages[digest]), &platformManifest, builder.serviceManager, builder.repositoryDetails.key); err != nil || platformManifest == nil {
+	err = downloadLayer(*findManifestJson(candidateImages[digest]), &platformManifest, builder.serviceManager, builder.repositoryDetails.key)
+	if IsXrayDownloadBlockedError(err) {
+		return "", err
+	}
+	if err != nil || platformManifest == nil {
 		logDebugError(err)
-		return "Couldn't download manifest " + digest + " from Artifactory"
+		return "Couldn't download manifest " + digest + " from Artifactory", nil
 	}
 	if !labib.resolveAndVerifyManifest(platformManifest) {
-		return "The config digest of manifest " + digest + " differs from the local image id. Hint, make sure the tag wasn't pushed again by someone else and rerun the command"
+		return "The config digest of manifest " + digest + " differs from the local image id. Hint, make sure the tag wasn't pushed again by someone else and rerun the command", nil
 	}
-	return ""
+	return "", nil
 }
 
 func findManifestJson(items []*utils.ResultItem) *utils.ResultItem {
