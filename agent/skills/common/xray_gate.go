@@ -49,6 +49,12 @@ func CheckXrayGate(params XrayGateParams) error {
 		return nil
 	}
 
+	// The Skills API does not accept a virtual key: the skill is stored in the default deployment repository.
+	if deploymentRepo := agentcommon.DeploymentRepo(sm, params.RepoKey); deploymentRepo != params.RepoKey {
+		log.Debug(fmt.Sprintf("Virtual repository '%s': checking the scan status in '%s'.", params.RepoKey, deploymentRepo))
+		params.RepoKey = deploymentRepo
+	}
+
 	resp, err := sm.GetSkillXrayStatus(params.RepoKey, params.ArtifactPath)
 	if err != nil {
 		log.Warn("Xray gate check failed:", err.Error())

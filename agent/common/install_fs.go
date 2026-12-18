@@ -32,6 +32,10 @@ type InstallInfoManifest struct {
 	Scope            string `json:"scope"`
 	Agent            string `json:"agent"`
 	ProjectDir       string `json:"projectDir,omitempty"`
+	// Source is the GitHub owner/repo of a skill installed from a GitHub remote; empty for local skills.
+	Source string `json:"source,omitempty"`
+	// RequestedRef is the tag or commit the user asked for (GitHub skills); empty means the default branch.
+	RequestedRef string `json:"requestedRef,omitempty"`
 }
 
 // installInfoManifestPath is <installDir>/.jfrog/<manifestFileName>.

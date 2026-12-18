@@ -15,6 +15,10 @@ type SearchResultRow struct {
 	Version     string `json:"version" col-name:"Version"`
 	Repository  string `json:"repository" col-name:"Repository"`
 	Description string `json:"description" col-name:"Description"`
+	// Source is the GitHub owner/repo of a GitHub skill; empty for local skills.
+	Source string `json:"source,omitempty" col-name:"Source" omitempty:"true"`
+	// Commit is the full commit id of a GitHub skill. The table shows 12 characters.
+	Commit string `json:"commit,omitempty" col-name:"Commit" omitempty:"true"`
 }
 
 // PrintSearchResultsOptions configures table/json output for search commands.

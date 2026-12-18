@@ -3,6 +3,7 @@ package common
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jfrog/jfrog-cli-artifactory/agent/common/testutil"
@@ -53,4 +54,40 @@ func TestUnzipFile_RejectsPathTraversal(t *testing.T) {
 
 	_, err = os.Stat(filepath.Join(filepath.Dir(destDir), "outside.txt"))
 	assert.True(t, os.IsNotExist(err))
+}
+
+func TestUnzipFileWithLimits(t *testing.T) {
+	files := map[string]string{"a.txt": "12345", "b.txt": "12345", "c.txt": "12345"}
+	zipPath := filepath.Join(t.TempDir(), "s.zip")
+	testutil.CreateTestZip(t, zipPath, files)
+
+	require.NoError(t, UnzipFileWithLimits(zipPath, t.TempDir(), ExtractLimits{MaxFiles: 3, MaxTotalBytes: 15}), "at the limits")
+	require.NoError(t, UnzipFileWithLimits(zipPath, t.TempDir(), ExtractLimits{}), "no limits")
+
+	err := UnzipFileWithLimits(zipPath, t.TempDir(), ExtractLimits{MaxFiles: 2})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "3 entries; the limit is 2")
+
+	dest := t.TempDir()
+	err = UnzipFileWithLimits(zipPath, dest, ExtractLimits{MaxTotalBytes: 14})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "larger than 14 bytes")
+	entries, readErr := os.ReadDir(dest)
+	require.NoError(t, readErr)
+	assert.Empty(t, entries, "nothing is written when the headers already exceed the limit")
+}
+
+// The sizes in the zip headers can be wrong, so the copy itself stops at the limit.
+func TestByteBudgetStopsAfterTheLimit(t *testing.T) {
+	budget := newByteBudget(10)
+	var out strings.Builder
+	require.NoError(t, budget.copy(&out, strings.NewReader("123456")))
+	err := budget.copy(&out, strings.NewReader("123456"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "larger than 10 bytes")
+	assert.LessOrEqual(t, out.Len(), 11, "the writer gets at most one byte more than the limit")
+
+	var free strings.Builder
+	require.NoError(t, (*byteBudget)(nil).copy(&free, strings.NewReader("any size")))
+	assert.Equal(t, "any size", free.String())
 }

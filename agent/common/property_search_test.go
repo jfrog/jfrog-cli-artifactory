@@ -44,3 +44,13 @@ func TestPropertySearchRequestURL(t *testing.T) {
 	assert.Contains(t, got, "https://example.com/artifactory/"+artifactoryPropertySearchAPI+"?agentplugins.name=demo")
 	assert.Contains(t, got, "repos=plugins-local")
 }
+
+func TestParsePropertySearchURIRejectsGitHubCacheLayout(t *testing.T) {
+	const cached = "https://host/artifactory/api/storage/skills-remote-cache/anthropics/skills/skills/frontend-design/c82f95bc9d46711013adb11f692bcd915f559ce0/frontend-design-c82f95bc9d46.zip"
+	_, ok := parsePropertySearchURI(cached)
+	assert.False(t, ok, "a cached GitHub skill must not be read as slug and version")
+
+	got, ok := parsePropertySearchURI("https://host/artifactory/api/storage/skills-local/foo/1.0.0/foo-1.0.0.zip")
+	assert.True(t, ok)
+	assert.Equal(t, PropertySearchResult{Repo: "skills-local", Name: "foo", Version: "1.0.0", URI: "https://host/artifactory/api/storage/skills-local/foo/1.0.0/foo-1.0.0.zip"}, got)
+}

@@ -31,7 +31,7 @@ func TestPreUpdateTargets_NotInstalled(t *testing.T) {
 		Scope:          common.ScopeProject,
 		DestinationDir: filepath.Join(base, "missing"),
 	}
-	checks := preUpdateTargets([]common.AgentTarget{target}, "1.0.0", false, true)
+	checks := preUpdateTargets([]common.AgentTarget{target}, "1.0.0", "1.0.0", false, true)
 	require.Len(t, checks, 1)
 	assert.Contains(t, checks[0].failureReason, "not installed")
 }
@@ -43,7 +43,7 @@ func TestPreUpdateTargets_UpToDate(t *testing.T) {
 		Scope:          common.ScopeProject,
 		DestinationDir: dir,
 	}
-	checks := preUpdateTargets([]common.AgentTarget{target}, "2.0.0", false, true)
+	checks := preUpdateTargets([]common.AgentTarget{target}, "2.0.0", "2.0.0", false, true)
 	require.Len(t, checks, 1)
 	assert.True(t, checks[0].alreadyAtTargetVersion)
 	assert.Equal(t, "2.0.0", checks[0].installedVersion)
@@ -63,7 +63,7 @@ func TestPreUpdateTargets_UpToDate_UsesManifestVersion(t *testing.T) {
 		Scope:          common.ScopeProject,
 		DestinationDir: dir,
 	}
-	checks := preUpdateTargets([]common.AgentTarget{target}, "2.0.0", false, true)
+	checks := preUpdateTargets([]common.AgentTarget{target}, "2.0.0", "2.0.0", false, true)
 	require.Len(t, checks, 1)
 	assert.True(t, checks[0].alreadyAtTargetVersion)
 	assert.Equal(t, "2.0.0", checks[0].installedVersion)
@@ -76,7 +76,7 @@ func TestPreUpdateTargets_ForceOverridesUpToDate(t *testing.T) {
 		Scope:          common.ScopeProject,
 		DestinationDir: dir,
 	}
-	checks := preUpdateTargets([]common.AgentTarget{target}, "2.0.0", true, true)
+	checks := preUpdateTargets([]common.AgentTarget{target}, "2.0.0", "2.0.0", true, true)
 	require.Len(t, checks, 1)
 	assert.False(t, checks[0].alreadyAtTargetVersion)
 }
@@ -164,4 +164,26 @@ func skillDir(t *testing.T, skillMD string) string {
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(skillMD), 0o644))
 	return dir
+}
+
+func TestSummaryVersion(t *testing.T) {
+	tests := []struct {
+		name     string
+		displays []string
+		format   string
+		want     string
+	}{
+		{name: "json keeps the raw version", displays: []string{"2.0.0"}, format: "json", want: "2.0.0"},
+		{name: "json is case-insensitive", displays: []string{"2.0.0"}, format: "JSON", want: "2.0.0"},
+		{name: "json joins raw versions", displays: []string{"1.0.0", "v2.0.0"}, format: "json", want: "1.0.0, v2.0.0"},
+		{name: "table adds the prefix", displays: []string{"2.0.0"}, format: "table", want: "v2.0.0"},
+		{name: "table keeps a tag prefix", displays: []string{"v1.2.0"}, format: "table", want: "v1.2.0"},
+		{name: "table prefixes each version", displays: []string{"1.0.0", "2.0.0"}, format: "table", want: "v1.0.0, v2.0.0"},
+		{name: "table keeps a branch label", displays: []string{"main"}, format: "table", want: "main"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, summaryVersion(tt.displays, tt.format))
+		})
+	}
 }

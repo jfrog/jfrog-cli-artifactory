@@ -441,7 +441,7 @@ func RunPublish(c *components.Context) error {
 	}
 
 	quiet := agentcommon.IsQuiet(c)
-	repoKey, err := agentcommon.ResolveRepo(serverDetails, c.GetStringFlagValue("repo"), quiet, common.RepoOptions())
+	repoKey, err := agentcommon.ResolveRepo(serverDetails, c.GetStringFlagValue("repo"), quiet, common.PublishRepoOptions())
 	if err != nil {
 		return err
 	}

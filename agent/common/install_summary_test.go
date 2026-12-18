@@ -123,3 +123,11 @@ func TestPrintUpdateAllSummary_JSONRoundTrip_MixedStatuses(t *testing.T) {
 	assert.Equal(t, SummaryStatusFailed, payload.Results[2].Status)
 	assert.Contains(t, payload.Results[2].Detail, "evidence")
 }
+
+func TestWithVersionPrefix(t *testing.T) {
+	assert.Equal(t, "v1.0.0", WithVersionPrefix("1.0.0"))
+	assert.Equal(t, "v1.0.0", WithVersionPrefix("v1.0.0"))
+	assert.Equal(t, "v0.0.0-20261204153020-3f2a9c1e4b7d", WithVersionPrefix("0.0.0-20261204153020-3f2a9c1e4b7d"))
+	assert.Equal(t, "main", WithVersionPrefix("main"), "a branch name gets no prefix")
+	assert.Equal(t, "release-1", WithVersionPrefix("release-1"))
+}

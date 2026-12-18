@@ -1,20 +1,27 @@
 package install
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	prompt "github.com/c-bata/go-prompt"
 	agentcommon "github.com/jfrog/jfrog-cli-artifactory/agent/common"
 	"github.com/jfrog/jfrog-cli-artifactory/agent/skills/common"
 	"github.com/jfrog/jfrog-cli-core/v2/artifactory/utils"
 	"github.com/jfrog/jfrog-cli-core/v2/plugins/components"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/coreutils"
+	"github.com/jfrog/jfrog-cli-core/v2/utils/ioutils"
 	"github.com/jfrog/jfrog-client-go/artifactory/services"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 )
+
+// gitHubZipLimits bound a skill from GitHub, which is content from a third party. They are the limits of
+// the "skills" tool of Vercel (npx skills): 25 MiB after extraction and 1000 files.
+var gitHubZipLimits = agentcommon.ExtractLimits{MaxFiles: 1000, MaxTotalBytes: 25 * 1024 * 1024}
 
 // InstallCommand installs a skill for configured agents or legacy --path (update).
 type InstallCommand struct {
@@ -33,6 +40,15 @@ type InstallCommand struct {
 	// explicitTargets, when set, overrides resolveAgentTargetDirectories (used by skills update).
 	explicitTargets []common.AgentTarget
 	suppressSummary bool
+	// GitHub skills (served by a Skills remote or a virtual repository with a GitHub remote member).
+	// A skill with a source is a GitHub skill; its version is the commit. A skill without one is local.
+	source string // owner/repo
+	tag    string
+	commit string
+	// requestedRef records what the user asked for (tag or commit); empty means default branch.
+	requestedRef string
+	// label is the version label sent by the server for a GitHub skill; it can be empty.
+	label string
 }
 
 func NewInstallCommand() *InstallCommand {
@@ -78,6 +94,45 @@ func (ic *InstallCommand) SetGlobal(isGlobal bool) *InstallCommand {
 func (ic *InstallCommand) SetProjectDir(projectRoot string) *InstallCommand {
 	ic.projectDir = projectRoot
 	return ic
+}
+
+// SetSource sets the GitHub owner/repo; a skill with a source is installed with the GitHub download.
+func (ic *InstallCommand) SetSource(source string) *InstallCommand {
+	ic.source = strings.TrimSpace(source)
+	return ic
+}
+
+// SetRef selects the tag or the commit of a GitHub skill: a full 40-character commit is a commit,
+// any other value is a tag. Empty means the default branch.
+func (ic *InstallCommand) SetRef(ref string) *InstallCommand {
+	ic.tag, ic.commit = common.SplitRef(ref)
+	return ic
+}
+
+// IsGitHub reports whether the install uses the GitHub download.
+func (ic *InstallCommand) IsGitHub() bool { return ic.source != "" }
+
+// Source is the GitHub owner/repo of the skill; empty for a local skill.
+func (ic *InstallCommand) Source() string { return ic.source }
+
+// Version returns the resolved version (the commit for GitHub skills).
+func (ic *InstallCommand) Version() string { return ic.version }
+
+// Label returns the version label of a GitHub skill (the tag, or 0.0.0-<time>-<sha12>). It can be empty.
+func (ic *InstallCommand) Label() string { return ic.label }
+
+// DisplayVersion is the version to show to the user: the label of a GitHub skill, or the short commit
+// when the server sent no label.
+func (ic *InstallCommand) DisplayVersion() string { return ic.displayVersion() }
+
+func (ic *InstallCommand) displayVersion() string {
+	if ic.IsGitHub() {
+		if ic.label != "" {
+			return ic.label
+		}
+		return common.ShortCommit(ic.version)
+	}
+	return ic.version
 }
 
 func (ic *InstallCommand) SetQuiet(quiet bool) *InstallCommand {
@@ -127,15 +182,18 @@ func (ic *InstallCommand) Run() error {
 		return err
 	}
 
-	resolvedVersion, err := common.ResolveSkillVersion(ic.serverDetails, ic.repoKey, ic.slug, ic.version, ic.quiet)
-	if err != nil {
+	if err := ic.resolveVersionOrSource(); err != nil {
 		return err
 	}
-	ic.version = resolvedVersion
 
-	if ic.installPath != "" {
+	switch {
+	case ic.IsGitHub() && ic.installPath != "":
+		log.Info(fmt.Sprintf("Installing skill '%s' from GitHub source '%s' to %s", ic.slug, ic.source, installTargets[0].DestinationDir))
+	case ic.IsGitHub():
+		log.Info(fmt.Sprintf("Installing skill '%s' from GitHub source '%s' for %d harness(es)", ic.slug, ic.source, len(installTargets)))
+	case ic.installPath != "":
 		log.Info(fmt.Sprintf("Installing skill '%s' version '%s' to %s", ic.slug, ic.version, installTargets[0].DestinationDir))
-	} else {
+	default:
 		log.Info(fmt.Sprintf("Installing skill '%s' version '%s' for %d harness(es)", ic.slug, ic.version, len(installTargets)))
 	}
 
@@ -156,7 +214,7 @@ func (ic *InstallCommand) Run() error {
 	results := ic.CopyExtractedToTargets(unzipDir, installTargets)
 
 	if !ic.suppressSummary {
-		if err := agentcommon.PrintInstallSummary("Skill", ic.slug, ic.version, results, ic.format); err != nil {
+		if err := agentcommon.PrintInstallSummary("Skill", ic.slug, ic.displayVersion(), results, ic.format); err != nil {
 			return err
 		}
 	}
@@ -175,6 +233,9 @@ func (ic *InstallCommand) Run() error {
 // FetchAndExtractTo downloads the skill zip into tmpDir, extracts it, and runs evidence checks.
 // The returned unzipDir is under tmpDir; callers must keep tmpDir until copies finish.
 func (ic *InstallCommand) FetchAndExtractTo(tmpDir string) (unzipDir string, err error) {
+	if ic.IsGitHub() {
+		return ic.fetchGitHubSkill(tmpDir)
+	}
 	zipPath, err := ic.downloadZip(tmpDir)
 	if err != nil {
 		if strings.Contains(err.Error(), "403") {
@@ -199,15 +260,7 @@ func (ic *InstallCommand) FetchAndExtractTo(tmpDir string) (unzipDir string, err
 func (ic *InstallCommand) CopyExtractedToTargets(unzipDir string, installTargets []common.AgentTarget) []agentcommon.SummaryRow {
 	results := make([]agentcommon.SummaryRow, 0, len(installTargets))
 	for _, target := range installTargets {
-		if err := agentcommon.EnsureDestinationDir(target.DestinationDir); err != nil {
-			results = append(results, agentcommon.InstallFailureRow(target.Agent.Name, string(target.Scope), target.DestinationDir, err))
-			continue
-		}
-		if err := agentcommon.CopyDir(unzipDir, target.DestinationDir); err != nil {
-			results = append(results, agentcommon.InstallFailureRow(target.Agent.Name, string(target.Scope), target.DestinationDir, err))
-			continue
-		}
-		if err := ic.writeSkillInfoManifest(target); err != nil {
+		if err := ic.installToTarget(unzipDir, target); err != nil {
 			results = append(results, agentcommon.InstallFailureRow(target.Agent.Name, string(target.Scope), target.DestinationDir, err))
 			continue
 		}
@@ -220,6 +273,298 @@ func (ic *InstallCommand) CopyExtractedToTargets(unzipDir string, installTargets
 		})
 	}
 	return results
+}
+
+// installToTarget copies the skill into one target. When the skill there came from another source,
+// the old copy is replaced as a whole, so no file of the old skill stays in the new one.
+func (ic *InstallCommand) installToTarget(unzipDir string, target common.AgentTarget) error {
+	if !WarnIfSourceChanges(target.DestinationDir, ic.source) {
+		return ic.copyToTarget(unzipDir, target)
+	}
+	return ic.replaceTarget(unzipDir, target)
+}
+
+func (ic *InstallCommand) copyToTarget(unzipDir string, target common.AgentTarget) error {
+	if err := agentcommon.EnsureDestinationDir(target.DestinationDir); err != nil {
+		return err
+	}
+	if err := agentcommon.CopyDir(unzipDir, target.DestinationDir); err != nil {
+		return err
+	}
+	return ic.writeSkillInfoManifest(target)
+}
+
+// replaceTarget moves the old copy aside, installs the new one, and restores the old copy on failure.
+func (ic *InstallCommand) replaceTarget(unzipDir string, target common.AgentTarget) error {
+	backupPath, err := reserveBackupPath(target.DestinationDir)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(target.DestinationDir, backupPath); err != nil {
+		return fmt.Errorf("could not move the current skill aside: %w", err)
+	}
+	if err := ic.copyToTarget(unzipDir, target); err != nil {
+		if removeErr := os.RemoveAll(target.DestinationDir); removeErr != nil {
+			return fmt.Errorf("%w; cleanup failed (%v); the previous copy is at %s", err, removeErr, backupPath)
+		}
+		if restoreErr := os.Rename(backupPath, target.DestinationDir); restoreErr != nil {
+			return fmt.Errorf("%w; restore failed (%v); the previous copy is at %s", err, restoreErr, backupPath)
+		}
+		return err
+	}
+	if err := os.RemoveAll(backupPath); err != nil {
+		log.Warn(fmt.Sprintf("The previous copy at %s could not be deleted: %s", backupPath, err.Error()))
+	}
+	return nil
+}
+
+// reserveBackupPath returns an unused path next to dir for the old copy.
+func reserveBackupPath(dir string) (string, error) {
+	backupPath, err := os.MkdirTemp(filepath.Dir(dir), "."+filepath.Base(dir)+"-old-")
+	if err != nil {
+		return "", fmt.Errorf("could not reserve a backup path: %w", err)
+	}
+	if err := os.Remove(backupPath); err != nil {
+		return "", fmt.Errorf("could not prepare a backup path: %w", err)
+	}
+	return backupPath, nil
+}
+
+// WarnIfSourceChanges logs a warning and returns true when the skill installed in dir came from another
+// source than newSource. An empty source means a local repository. A missing manifest is not a change.
+func WarnIfSourceChanges(dir, newSource string) bool {
+	manifest, err := agentcommon.ReadInstallInfoManifest(dir, common.SkillInfoManifestFile)
+	if err != nil || manifest == nil || strings.EqualFold(manifest.Source, newSource) {
+		return false
+	}
+	log.Warn(fmt.Sprintf("Replacing the skill at %s: it came from %s and now comes from %s.", dir, sourceName(manifest.Source), sourceName(newSource)))
+	return true
+}
+
+func sourceName(source string) string {
+	if source == "" {
+		return "a local repository"
+	}
+	return "GitHub source " + source
+}
+
+// fetchGitHubSkill downloads the skill with GET api/v1/download?source=&skill=. GitHub skills carry
+// no JFrog evidence, so the evidence check and the Xray status diagnosis are skipped.
+func (ic *InstallCommand) fetchGitHubSkill(tmpDir string) (string, error) {
+	// The server accepts only a tag or a full commit. Resolve a label or a short commit from list and search.
+	requested := ic.tag
+	if ic.tag != "" {
+		commit, err := common.ResolveRefToCommit(ic.serverDetails, ic.repoKey, ic.source, ic.slug, ic.tag)
+		if err != nil {
+			return "", err
+		}
+		if commit != "" {
+			ic.tag, ic.commit = "", commit
+		}
+	}
+	req := common.GitHubSkillRequest{Source: ic.source, Skill: ic.slug, Tag: ic.tag, Commit: ic.commit}
+	result, err := common.DownloadSkillFromSource(ic.serverDetails, ic.repoKey, req, tmpDir)
+	if err != nil {
+		var downloadErr *common.SourceDownloadError
+		if errors.As(err, &downloadErr) {
+			return "", downloadErr
+		}
+		return "", fmt.Errorf("download failed: %w", err)
+	}
+	ic.version = result.Commit
+	ic.label = result.Label
+	log.Info("Skills from GitHub carry no evidence. The evidence check is skipped.")
+	ic.requestedRef = req.RequestedRef()
+	if requested != "" {
+		ic.requestedRef = requested
+	}
+	unzipDir := filepath.Join(tmpDir, "contents")
+	if err := agentcommon.UnzipFileWithLimits(result.ZipPath, unzipDir, gitHubZipLimits); err != nil {
+		return "", fmt.Errorf("unzip failed: %w", err)
+	}
+	return unzipDir, nil
+}
+
+// resolveVersionOrSource decides by the skill, never by the repository type:
+// a skill with a source is a GitHub skill; a skill without one is a local skill.
+func (ic *InstallCommand) resolveVersionOrSource() error {
+	switch {
+	case ic.source != "":
+		return ic.prepareGitHubRef()
+	case ic.version != "":
+		return ic.resolveExplicitVersion()
+	default:
+		return ic.resolveWithoutFlags()
+	}
+}
+
+// resolveExplicitVersion handles --version without --source. The value is a local version. When the
+// repository has no such skill, it can be a tag or a commit of a GitHub skill that was already
+// downloaded through the repository.
+func (ic *InstallCommand) resolveExplicitVersion() error {
+	versions, listErr := common.ListVersions(ic.serverDetails, ic.repoKey, ic.slug)
+	if noLocalSkill(versions, listErr) {
+		usedAsGitHubRef, err := ic.tryVersionAsGitHubRef()
+		if err != nil || usedAsGitHubRef {
+			return err
+		}
+	}
+	resolved, err := common.ResolveSkillVersion(ic.serverDetails, ic.repoKey, ic.slug, ic.version, ic.quiet)
+	if err != nil {
+		return err
+	}
+	ic.version = resolved
+	return nil
+}
+
+// tryVersionAsGitHubRef asks to use --version as a tag or a commit of a known GitHub source.
+// It returns true when a source is chosen and the GitHub ref is prepared.
+func (ic *InstallCommand) tryVersionAsGitHubRef() (bool, error) {
+	// Never replace a requested local version with a GitHub skill without the user's say:
+	// when the command cannot ask, --source is required.
+	if ic.quiet || agentcommon.IsNonInteractive() {
+		return false, fmt.Errorf("skill '%s' has no local versions in repository '%s'. To use --version as a GitHub tag or commit, pass --source owner/repo", ic.slug, ic.repoKey)
+	}
+	sources := ic.knownSources()
+	if len(sources) == 0 {
+		return false, nil
+	}
+	// One known source is not enough: the user asked for a local version, so ask before the
+	// value is used as a GitHub tag or commit. With several sources, the user picks one.
+	if err := ic.confirmVersionAsGitHubRef(sources); err != nil {
+		return false, err
+	}
+	source, err := ic.chooseSource(sources)
+	if err != nil {
+		return false, err
+	}
+	ic.source = source
+	return true, ic.prepareGitHubRef()
+}
+
+// knownSources returns the GitHub sources that the repository knows for the skill. A failed search gives
+// no sources: the caller then falls back to the local flow or asks for --source.
+func (ic *InstallCommand) knownSources() []string {
+	sources, err := common.DiscoverSources(ic.serverDetails, ic.repoKey, ic.slug)
+	if err != nil {
+		log.Debug("Search for GitHub sources failed: " + err.Error())
+		return nil
+	}
+	return sources
+}
+
+// resolveWithoutFlags handles install with neither --source nor --version: a local skill when the
+// repository has versions of it; otherwise a GitHub skill that was already downloaded.
+func (ic *InstallCommand) resolveWithoutFlags() error {
+	versions, listErr := common.ListVersions(ic.serverDetails, ic.repoKey, ic.slug)
+	if listErr == nil && len(versions) > 0 {
+		return ic.selectLocalVersion(versions)
+	}
+	if !noLocalSkill(versions, listErr) {
+		return fmt.Errorf("failed to list versions: %w", listErr)
+	}
+	sources := ic.knownSources()
+	if len(sources) == 0 {
+		if listErr != nil {
+			return fmt.Errorf("failed to list versions: %w. If it is a GitHub skill, pass --source owner/repo", listErr)
+		}
+		return fmt.Errorf("skill '%s' was not found in JFrog repository '%s'. If it is a GitHub skill, pass --source owner/repo", ic.slug, ic.repoKey)
+	}
+	if err := ic.confirmKnownSources(sources); err != nil {
+		return err
+	}
+	source, err := ic.chooseSource(sources)
+	if err != nil {
+		return err
+	}
+	ic.source = source
+	return nil
+}
+
+// confirmKnownSources runs when the skill has no local version and only GitHub sources are known. A GitHub
+// skill is third-party content, so the command never picks one without the user's say: when it cannot ask,
+// --source is required; with one source it asks; with several, the user picks one in chooseSource.
+func (ic *InstallCommand) confirmKnownSources(sources []string) error {
+	if ic.quiet || agentcommon.IsNonInteractive() {
+		return fmt.Errorf("skill '%s' is not a local skill in repository '%s', but it is known from GitHub source(s) %s: pass --source owner/repo", ic.slug, ic.repoKey, strings.Join(sources, ", "))
+	}
+	if len(sources) != 1 {
+		return nil
+	}
+	question := fmt.Sprintf("Skill '%s' has no local version in repository '%s'. Install it from GitHub source '%s'?", ic.slug, ic.repoKey, sources[0])
+	if !askYesNo(question, false) {
+		return fmt.Errorf("skill '%s' was not installed. Pass --source owner/repo to choose a GitHub source", ic.slug)
+	}
+	return nil
+}
+
+// selectLocalVersion picks the latest local version, or asks when the command can ask.
+func (ic *InstallCommand) selectLocalVersion(versions []services.SkillVersion) error {
+	available := make([]string, len(versions))
+	for idx, skillVersion := range versions {
+		available[idx] = skillVersion.Version
+	}
+	resolved, err := agentcommon.SelectPackageVersion(agentcommon.SelectPackageVersionOpts{
+		Available: available, Requested: "", RepoKey: ic.repoKey, Quiet: ic.quiet,
+	})
+	if err != nil {
+		return err
+	}
+	ic.version = resolved
+	return nil
+}
+
+// noLocalSkill reports whether the repository has no local skill of that name: the list is empty, or the
+// server answered "not found". Any other error is not a reason to look for a GitHub skill.
+func noLocalSkill(versions []services.SkillVersion, err error) bool {
+	if err == nil {
+		return len(versions) == 0
+	}
+	return agentcommon.IsHTTPNotFound(err)
+}
+
+// prepareGitHubRef turns --version into the tag or the commit of the GitHub download and checks the request.
+func (ic *InstallCommand) prepareGitHubRef() error {
+	if ic.version != "" {
+		ic.SetRef(ic.version)
+		ic.version = ""
+	}
+	return common.GitHubSkillRequest{Source: ic.source, Skill: ic.slug, Tag: ic.tag, Commit: ic.commit}.Validate()
+}
+
+// confirmVersionAsGitHubRef asks before --version of a skill without local versions is used as a GitHub tag
+// or commit. With several sources, the user picks one in chooseSource, so no extra question is needed.
+func (ic *InstallCommand) confirmVersionAsGitHubRef(sources []string) error {
+	if len(sources) != 1 {
+		return nil
+	}
+	question := fmt.Sprintf("Skill '%s' has no local version '%s'. Use '%s' as a tag or commit of GitHub source '%s'?", ic.slug, ic.version, ic.version, sources[0])
+	if !askYesNo(question, false) {
+		return fmt.Errorf("skill '%s' has no local version '%s' in repository '%s'. Use --source owner/repo to install a GitHub tag or commit", ic.slug, ic.version, ic.repoKey)
+	}
+	return nil
+}
+
+// askYesNo asks the user a yes or no question. Tests replace it.
+var askYesNo = coreutils.AskYesNo
+
+func (ic *InstallCommand) chooseSource(sources []string) (string, error) {
+	switch len(sources) {
+	case 0:
+		return "", fmt.Errorf("no GitHub source known for skill '%s' in repository '%s': pass --source owner/repo", ic.slug, ic.repoKey)
+	case 1:
+		log.Info(fmt.Sprintf("Using GitHub source '%s' for skill '%s'", sources[0], ic.slug))
+		return sources[0], nil
+	}
+	if ic.quiet || agentcommon.IsNonInteractive() {
+		return "", fmt.Errorf("skill '%s' exists in several GitHub sources (%s): pass --source owner/repo", ic.slug, strings.Join(sources, ", "))
+	}
+	options := make([]prompt.Suggest, len(sources))
+	for idx, src := range sources {
+		options[idx] = prompt.Suggest{Text: src}
+	}
+	return ioutils.AskFromListWithMismatchConfirmation(
+		fmt.Sprintf("Select the GitHub source of skill '%s':", ic.slug), "Not in the list of known sources.", options), nil
 }
 
 func (ic *InstallCommand) handleEvidenceVerification() error {
@@ -273,6 +618,8 @@ func (ic *InstallCommand) writeSkillInfoManifest(target common.AgentTarget) erro
 		InstalledVersion: ic.version,
 		Scope:            string(target.Scope),
 		Agent:            target.Agent.Name,
+		Source:           ic.source,
+		RequestedRef:     ic.requestedRef,
 	}
 	if target.Scope == common.ScopeProject && ic.projectDir != "" {
 		manifest.ProjectDir = ic.projectDir
@@ -304,17 +651,24 @@ func (ic *InstallCommand) diagnoseDownloadForbidden(originalErr error) error {
 }
 
 func (ic *InstallCommand) verifyEvidence() error {
-	return agentcommon.VerifyPackageEvidence(ic.serverDetails, ic.repoKey, ic.slug, ic.version)
+	// A virtual key does not hold the evidence. Look it up in the member repository that holds the skill.
+	evidenceRepo := common.ResolveHoldingRepo(ic.serverDetails, ic.repoKey, ic.slug, ic.version)
+	return agentcommon.VerifyPackageEvidence(ic.serverDetails, evidenceRepo, ic.slug, ic.version)
 }
 
 // RunInstall is the CLI action for `jf agent skills install`.
 func RunInstall(c *components.Context) error {
 	if c.GetNumberOfArgs() < 1 {
-		return fmt.Errorf("usage: jf agent skills install <slug> (--harness <name[,name...]> [--global] [--project-dir <dir>] | --path <dir>) [--repo <repo>] [--version <ver>]")
+		return fmt.Errorf("usage: jf agent skills install <slug> (--harness <name[,name...]> [--global] [--project-dir <dir>] | --path <dir>) [--repo <repo>] [--source <owner/repo>] [--version <ver>]")
 	}
 
 	slug := c.GetArgumentAt(0)
 	if err := agentcommon.ValidateSlug(slug); err != nil {
+		return err
+	}
+
+	sourceFlags, err := common.ReadSourceFlags(c)
+	if err != nil {
 		return err
 	}
 
@@ -344,6 +698,7 @@ func RunInstall(c *components.Context) error {
 			SetRepoKey(repoKey).
 			SetSlug(slug).
 			SetVersion(version).
+			SetSource(sourceFlags.Source).
 			SetInstallPath(flags.AbsoluteInstallBaseDir).
 			SetFormat(format).
 			SetQuiet(quiet).
@@ -355,6 +710,7 @@ func RunInstall(c *components.Context) error {
 		SetRepoKey(repoKey).
 		SetSlug(slug).
 		SetVersion(version).
+		SetSource(sourceFlags.Source).
 		SetAgents(flags.Specs).
 		SetGlobal(flags.IsGlobal).
 		SetProjectDir(flags.ProjectDirAbs).

@@ -432,3 +432,12 @@ func TestAgents_AllKnownAgents(t *testing.T) {
 		assert.NotEmpty(t, cfg.ProjectDir, "expected agent %q to have a ProjectDir", name)
 	}
 }
+
+// A GitHub skill has a commit as its version. It is not compared with local versions, and no server call is made.
+func TestFillUpdateStatusGitHubSkillIsUnknown(t *testing.T) {
+	listCommand := &ListCommand{} // no server details: a server call would fail the test
+	row := localListRow{Repo: "skills", Version: "1234567", GitHubSource: "o/r"}
+	listCommand.fillUpdateStatus(&row, "find-skills")
+	assert.Equal(t, listCheckStatusUnknown, row.Status)
+	assert.Equal(t, emDash, row.RegistryLatest)
+}

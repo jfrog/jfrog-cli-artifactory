@@ -128,7 +128,7 @@ func propertySearchResultsFromURIs(uris []string) []PropertySearchResult {
 	for _, uri := range uris {
 		parsed, ok := parsePropertySearchURI(uri)
 		if !ok {
-			log.Warn(fmt.Sprintf("Skipping property search result with unparseable URI: %s", uri))
+			log.Debug(fmt.Sprintf("Skipping property search result with an unknown path layout: %s", uri))
 			continue
 		}
 		results = append(results, parsed)
@@ -145,7 +145,12 @@ func parsePropertySearchURI(uri string) (PropertySearchResult, bool) {
 	}
 	path := uri[idx+len(artifactoryStorageURIInfix):]
 	parts := strings.SplitN(path, "/", 4)
-	if len(parts) < 3 {
+	if len(parts) < 4 {
+		return PropertySearchResult{}, false
+	}
+	// Only the layout {repo}/{slug}/{version}/{slug}-{version}.zip is known. A GitHub skill cached in a remote
+	// repository has a longer path ({repo}-cache/{owner}/{repo}/...) and must not be read as a slug and version.
+	if parts[3] != parts[1]+"-"+parts[2]+".zip" {
 		return PropertySearchResult{}, false
 	}
 	return PropertySearchResult{
@@ -169,6 +174,9 @@ func GetItemPropertyDescription(
 	props, err := serviceManager.GetItemProps(repoPath)
 	if err != nil {
 		return "", err
+	}
+	if props == nil {
+		return "", nil
 	}
 	for _, key := range descriptionPropertyKeys {
 		if descs, ok := props.Properties[key]; ok && len(descs) > 0 {

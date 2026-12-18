@@ -1,0 +1,352 @@
+package update
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	agentcommon "github.com/jfrog/jfrog-cli-artifactory/agent/common"
+	"github.com/jfrog/jfrog-cli-artifactory/agent/skills/common"
+	"github.com/jfrog/jfrog-cli-core/v2/plugins/components"
+	"github.com/jfrog/jfrog-client-go/utils/log"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	commitA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	commitB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
+// updateServer is a fake Skills API: the GitHub download answers the current commit and label.
+type updateServer struct {
+	mu       sync.Mutex
+	commit   string
+	label    string
+	requests []string
+	// versions answers the local versions call (slug -> versions).
+	versions map[string][]string
+}
+
+func (u *updateServer) downloads() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	var out []string
+	for _, r := range u.requests {
+		if strings.Contains(r, "/api/v1/download") {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (u *updateServer) start(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u.mu.Lock()
+		u.requests = append(u.requests, r.URL.RequestURI())
+		commit, label := u.commit, u.label
+		u.mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/api/v1/download"):
+			zipBytes := skillZip(t, "---\nname: s\nversion: "+commit[:6]+"\n---\n")
+			w.Header().Set("X-JFrog-Skill-Version", commit)
+			w.Header().Set("X-JFrog-Skill-Label", label)
+			writeBody(t, w, zipBytes)
+		case strings.HasSuffix(r.URL.Path, "/versions"):
+			parts := strings.Split(r.URL.Path, "/")
+			items := []map[string]any{}
+			for _, v := range u.versions[parts[len(parts)-2]] {
+				items = append(items, map[string]any{"version": v})
+			}
+			writeJSON(t, w, map[string]any{"items": items})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func updateContext(serverURL, base string, extra map[string]string) *components.Context {
+	ctx := &components.Context{Arguments: []string{"find-skills"}}
+	ctx.PrintCommandHelp = func(string) error { return nil }
+	flags := map[string]string{"url": serverURL + "/", "access-token": "t", "repo": "skills", "path": base}
+	for k, v := range extra {
+		flags[k] = v
+	}
+	for k, v := range flags {
+		ctx.AddStringFlag(k, v)
+	}
+	ctx.AddBoolFlag("quiet", true)
+	return ctx
+}
+
+func installedManifest(t *testing.T, base string) *agentcommon.InstallInfoManifest {
+	t.Helper()
+	m, err := agentcommon.ReadInstallInfoManifest(filepath.Join(base, "find-skills"), common.SkillInfoManifestFile)
+	require.NoError(t, err)
+	require.NotNil(t, m)
+	return m
+}
+
+func seedGitHubInstall(t *testing.T, base, requestedRef string) {
+	t.Helper()
+	dir := filepath.Join(base, "find-skills")
+	require.NoError(t, agentcommon.EnsureDestinationDir(dir))
+	require.NoError(t, agentcommon.WriteInstallInfoManifest(dir, common.SkillInfoManifestFile, agentcommon.InstallInfoManifest{
+		Repo: "skills", Slug: "find-skills", InstalledVersion: commitA, Scope: "project", Agent: "path",
+		Source: "vercel-labs/skills", RequestedRef: requestedRef,
+	}))
+}
+
+// Same commit: update is skipped and the install is not changed.
+func TestRunUpdateGitHub_SameCommitIsSkipped(t *testing.T) {
+	srv := &updateServer{commit: commitA, label: "0.0.0-20261204153020-aaaaaaaaaaaa"}
+	url := srv.start(t)
+	base := t.TempDir()
+	seedGitHubInstall(t, base, "")
+
+	require.NoError(t, RunUpdate(updateContext(url, base, nil)), "a skipped update is not an error")
+	assert.Len(t, srv.downloads(), 1, "update downloads again to learn the commit")
+	assert.Equal(t, commitA, installedManifest(t, base).InstalledVersion)
+	assert.NoDirExists(t, filepath.Join(base, skillBackupDirName), "nothing was replaced")
+}
+
+// A new commit: update installs it and the manifest keeps the source and records the new commit.
+func TestRunUpdateGitHub_NewCommitIsInstalled(t *testing.T) {
+	srv := &updateServer{commit: commitB, label: "0.0.0-20261205090000-bbbbbbbbbbbb"}
+	url := srv.start(t)
+	base := t.TempDir()
+	seedGitHubInstall(t, base, "")
+
+	require.NoError(t, RunUpdate(updateContext(url, base, nil)))
+	m := installedManifest(t, base)
+	assert.Equal(t, commitB, m.InstalledVersion)
+	assert.Equal(t, "vercel-labs/skills", m.Source)
+}
+
+// A tag that moved: the manifest requestedRef is a tag, the update sends the tag and installs the new commit.
+func TestRunUpdateGitHub_MovedTagIsInstalled(t *testing.T) {
+	srv := &updateServer{commit: commitB, label: "v1.2.0"}
+	url := srv.start(t)
+	base := t.TempDir()
+	seedGitHubInstall(t, base, "v1.2.0")
+
+	require.NoError(t, RunUpdate(updateContext(url, base, nil)))
+	downloads := srv.downloads()
+	require.Len(t, downloads, 1)
+	assert.Contains(t, downloads[0], "tag=v1.2.0")
+	m := installedManifest(t, base)
+	assert.Equal(t, commitB, m.InstalledVersion)
+	assert.Equal(t, "v1.2.0", m.RequestedRef)
+}
+
+// --version moves the skill to another tag.
+func TestRunUpdateGitHub_VersionFlagSelectsTag(t *testing.T) {
+	srv := &updateServer{commit: commitB, label: "v1.3.0"}
+	url := srv.start(t)
+	base := t.TempDir()
+	seedGitHubInstall(t, base, "")
+
+	require.NoError(t, RunUpdate(updateContext(url, base, map[string]string{"version": "v1.3.0"})))
+	assert.Contains(t, srv.downloads()[0], "tag=v1.3.0")
+	assert.Equal(t, "v1.3.0", installedManifest(t, base).RequestedRef)
+}
+
+// A manifest without a source is a local skill: update works as before (no GitHub download).
+func TestRunUpdateLocalManifestUsesVersionsCall(t *testing.T) {
+	srv := &updateServer{commit: commitA, versions: map[string][]string{"find-skills": {"2.0.0", "1.0.0"}}}
+	url := srv.start(t)
+	base := t.TempDir()
+	dir := filepath.Join(base, "find-skills")
+	require.NoError(t, agentcommon.EnsureDestinationDir(dir))
+	require.NoError(t, agentcommon.WriteInstallInfoManifest(dir, common.SkillInfoManifestFile, agentcommon.InstallInfoManifest{
+		Repo: "skills", Slug: "find-skills", InstalledVersion: "2.0.0", Scope: "project", Agent: "path",
+	}))
+
+	// Already at the latest local version: skipped, and no GitHub download is made.
+	require.NoError(t, RunUpdate(updateContext(url, base, nil)))
+	assert.Empty(t, srv.downloads())
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	called := false
+	for _, r := range srv.requests {
+		if strings.Contains(r, "/versions") {
+			called = true
+		}
+	}
+	assert.True(t, called, "a local skill resolves its version with the versions call")
+}
+
+func TestReportMovedRef(t *testing.T) {
+	commit := "0123456789abcdef0123456789abcdef01234567"
+	older := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	tests := []struct {
+		name          string
+		ref           string
+		installed     string
+		wantInMessage string
+	}{
+		{name: "a commit pin never moves", ref: commit, installed: older},
+		{name: "a tag that moved is reported", ref: "v1", installed: older, wantInMessage: "The ref 'v1' moved"},
+		{name: "the default branch that moved is reported", ref: "", installed: older, wantInMessage: "The default branch moved"},
+		{name: "an unchanged commit is not reported", ref: "v1", installed: commit},
+		{name: "an installed label is not reported", ref: "v1", installed: "0.0.0-20260101000000-0123456789ab"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+			previous := log.GetLogger()
+			log.SetLogger(log.NewLogger(log.INFO, buf))
+			t.Cleanup(func() { log.SetLogger(previous) })
+
+			reportMovedRef([]preUpdate{{installedVersion: tt.installed}}, tt.ref, commit)
+
+			if tt.wantInMessage == "" {
+				assert.Empty(t, buf.String())
+				return
+			}
+			assert.Contains(t, buf.String(), tt.wantInMessage)
+		})
+	}
+}
+
+func writeTargetManifest(t *testing.T, dir, source, requestedRef string) common.AgentTarget {
+	t.Helper()
+	require.NoError(t, agentcommon.EnsureDestinationDir(dir))
+	require.NoError(t, agentcommon.WriteInstallInfoManifest(dir, common.SkillInfoManifestFile, agentcommon.InstallInfoManifest{
+		Repo: "skills", Slug: "find-skills", InstalledVersion: commitA, Scope: "project", Agent: "path",
+		Source: source, RequestedRef: requestedRef,
+	}))
+	return common.AgentTarget{DestinationDir: dir}
+}
+
+func TestResolveGitHubSourceSkipsTargetsFromAnotherSourceOrRef(t *testing.T) {
+	base := t.TempDir()
+	pinned := writeTargetManifest(t, filepath.Join(base, "pinned"), "o/r", "v1")
+	sameAgain := writeTargetManifest(t, filepath.Join(base, "same"), "O/R", "v1")
+	otherRef := writeTargetManifest(t, filepath.Join(base, "other-ref"), "o/r", "")
+	otherSource := writeTargetManifest(t, filepath.Join(base, "other-source"), "x/y", "v1")
+	local := writeTargetManifest(t, filepath.Join(base, "local"), "", "")
+
+	source, ref, matching := resolveGitHubSource(common.SourceFlags{}, "", []common.AgentTarget{pinned, sameAgain, otherRef, otherSource, local})
+	assert.Equal(t, "o/r", source)
+	assert.Equal(t, "v1", ref)
+	assert.Equal(t, []common.AgentTarget{pinned, sameAgain}, matching)
+}
+
+func TestResolveGitHubSourceFlagsApplyToAllTargets(t *testing.T) {
+	base := t.TempDir()
+	first := writeTargetManifest(t, filepath.Join(base, "first"), "o/r", "v1")
+	second := writeTargetManifest(t, filepath.Join(base, "second"), "", "")
+
+	source, ref, matching := resolveGitHubSource(common.SourceFlags{Source: "a/b"}, "v2", []common.AgentTarget{first, second})
+	assert.Equal(t, "a/b", source)
+	assert.Equal(t, "v2", ref)
+	assert.Len(t, matching, 2)
+
+	source, ref, matching = resolveGitHubSource(common.SourceFlags{}, "v3", []common.AgentTarget{first, second})
+	assert.Equal(t, "o/r", source)
+	assert.Equal(t, "v3", ref, "an explicit --version applies to every target of the same source")
+	assert.Equal(t, []common.AgentTarget{first}, matching, "a local install is still skipped")
+}
+
+func TestResolveGitHubSourceLocalInstallsOnly(t *testing.T) {
+	local := writeTargetManifest(t, filepath.Join(t.TempDir(), "local"), "", "")
+	source, ref, matching := resolveGitHubSource(common.SourceFlags{}, "", []common.AgentTarget{local})
+	assert.Empty(t, source)
+	assert.Empty(t, ref)
+	assert.Equal(t, []common.AgentTarget{local}, matching)
+}
+
+// A manifest that cannot be parsed does not tell where the skill came from, so update does not touch it.
+func TestResolveGitHubSourceSkipsTargetWithUnreadableManifest(t *testing.T) {
+	base := t.TempDir()
+	broken := writeTargetManifest(t, filepath.Join(base, "broken"), "o/r", "")
+	require.NoError(t, os.WriteFile(filepath.Join(broken.DestinationDir, ".jfrog", common.SkillInfoManifestFile), []byte("{not json"), 0o600))
+	local := writeTargetManifest(t, filepath.Join(base, "local"), "", "")
+
+	source, _, matching := resolveGitHubSource(common.SourceFlags{}, "", []common.AgentTarget{broken, local})
+	assert.Empty(t, source)
+	assert.Equal(t, []common.AgentTarget{local}, matching)
+
+	_, _, matching = resolveGitHubSource(common.SourceFlags{Source: "o/r"}, "", []common.AgentTarget{broken})
+	assert.Len(t, matching, 1, "--source names the source, so the target is used")
+}
+
+// A missing manifest keeps the old behavior: the skill is updated as a local skill.
+func TestResolveGitHubSourceKeepsTargetWithoutManifest(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "by-hand")
+	require.NoError(t, agentcommon.EnsureDestinationDir(dir))
+	target := common.AgentTarget{DestinationDir: dir}
+	source, _, matching := resolveGitHubSource(common.SourceFlags{}, "", []common.AgentTarget{target})
+	assert.Empty(t, source)
+	assert.Equal(t, []common.AgentTarget{target}, matching)
+}
+
+// "update --source" keeps the pin of each target that came from the same source.
+func TestGroupByPinKeepsOnePinPerTarget(t *testing.T) {
+	base := t.TempDir()
+	pinnedV1 := writeTargetManifest(t, filepath.Join(base, "a"), "o/r", "v1")
+	pinnedV1Again := writeTargetManifest(t, filepath.Join(base, "b"), "O/R", "v1")
+	pinnedV2 := writeTargetManifest(t, filepath.Join(base, "c"), "o/r", "v2")
+	unpinned := writeTargetManifest(t, filepath.Join(base, "d"), "o/r", "")
+	local := writeTargetManifest(t, filepath.Join(base, "e"), "", "")
+
+	groups := groupByPin("o/r", []common.AgentTarget{pinnedV1, pinnedV1Again, pinnedV2, unpinned, local})
+	require.Len(t, groups, 3)
+	assert.Equal(t, pinGroup{ref: "v1", targets: []common.AgentTarget{pinnedV1, pinnedV1Again}}, groups[0])
+	assert.Equal(t, pinGroup{ref: "v2", targets: []common.AgentTarget{pinnedV2}}, groups[1])
+	assert.Equal(t, pinGroup{ref: "", targets: []common.AgentTarget{unpinned, local}}, groups[2], "another source has no pin")
+}
+
+// A group that fails gets a failed row for each of its targets, so that the summary still shows the other groups.
+func TestFailedRowsNamesEveryTarget(t *testing.T) {
+	first := common.AgentTarget{DestinationDir: "/a/find-skills"}
+	second := common.AgentTarget{DestinationDir: "/b/find-skills"}
+	rows := failedRows([]common.AgentTarget{first, second}, errors.New("tag not found"))
+	require.Len(t, rows, 2)
+	for index, row := range rows {
+		assert.Equal(t, agentcommon.SummaryStatusFailed, row.Status)
+		assert.Equal(t, "tag not found", row.Detail)
+		assert.Equal(t, []string{"/a/find-skills", "/b/find-skills"}[index], row.Path)
+	}
+}
+
+// skillZip returns a zip with one SKILL.md. Errors fail the test.
+func skillZip(t *testing.T, content string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zipWriter := zip.NewWriter(&buf)
+	file, err := zipWriter.Create("SKILL.md")
+	require.NoError(t, err)
+	_, err = file.Write([]byte(content))
+	require.NoError(t, err)
+	require.NoError(t, zipWriter.Close())
+	return buf.Bytes()
+}
+
+// writeJSON writes body as JSON. An error fails the test (t.Errorf is safe in a handler goroutine).
+func writeJSON(t *testing.T, w http.ResponseWriter, body any) {
+	t.Helper()
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		t.Errorf("write json: %v", err)
+	}
+}
+
+// writeBody writes raw bytes. An error fails the test.
+func writeBody(t *testing.T, w http.ResponseWriter, body []byte) {
+	t.Helper()
+	if _, err := w.Write(body); err != nil {
+		t.Errorf("write body: %v", err)
+	}
+}

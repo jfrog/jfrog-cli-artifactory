@@ -147,9 +147,18 @@ func PrintInstallSummary(entityLabel, slug, version string, results []SummaryRow
 		fmt.Println(string(data))
 		return nil
 	}
-	log.Info(entityLabel + " installation summary for '" + slug + "' v" + version + ":")
-	if err := coreutils.PrintTable(results, "Installed", "No "+strings.ToLower(entityLabel)+"s installed", false); err != nil {
+	log.Info(entityLabel + " installation summary for '" + slug + "' " + WithVersionPrefix(version) + ":")
+	if err := coreutils.PrintTableWrapWords(results, "Installed", "No "+strings.ToLower(entityLabel)+"s installed", false); err != nil {
 		log.Warn("Failed to render install summary: " + err.Error())
 	}
 	return nil
+}
+
+// WithVersionPrefix adds the "v" prefix to a version that starts with a digit. A tag such as v1.2.0,
+// a branch name or a label that starts with a letter is printed as it is.
+func WithVersionPrefix(version string) string {
+	if version == "" || version[0] < '0' || version[0] > '9' {
+		return version
+	}
+	return "v" + version
 }
