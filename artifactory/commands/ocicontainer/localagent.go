@@ -62,7 +62,11 @@ func (labib *localAgentBuildInfoBuilder) Build(module string) (*buildinfo.BuildI
 	candidateLayers, manifest, err := labib.searchImage()
 	if err != nil {
 		if IsXrayDownloadBlockedError(err) {
-			// The image is in Artifactory, but Xray blocks reading it. The caller decides whether this fails the command.
+			// The image is in Artifactory, but Xray blocks reading its manifest.json.
+			if labib.commandType == Push && isBuildInfoOnXrayBlockEnabled() {
+				return labib.buildFromTagFolder(candidateLayers, module, err)
+			}
+			// The caller decides whether this fails the command.
 			return nil, err
 		}
 		log.Warn("Failed to collect build-info. No layer(s) was found for image:'" + labib.buildInfoBuilder.image.name + "'. Hint, try to delete the image from the local cache and rerun the command")
@@ -90,6 +94,9 @@ func (labib *localAgentBuildInfoBuilder) buildFromFatManifest(tagFolderResults m
 		reason, err = labib.verifyFatManifest(fatManifest, candidateImages)
 	}
 	if err != nil {
+		if IsXrayDownloadBlockedError(err) && labib.commandType == Push && isBuildInfoOnXrayBlockEnabled() {
+			return labib.buildFromPlatformFolder(tagFolderResults, module, err)
+		}
 		return nil, err
 	}
 	if reason != "" {
@@ -201,6 +208,7 @@ func (labib *localAgentBuildInfoBuilder) handleImageByDigest() (*buildinfo.Build
 }
 
 // Search an image in Artifactory and validate its sha2 with local image.
+// When Xray blocks reading manifest.json, returns the search results of its tag folder with the error.
 func (labib *localAgentBuildInfoBuilder) searchImage() (map[string]*utils.ResultItem, *manifest, error) {
 	longImageName, err := labib.buildInfoBuilder.image.GetImageLongNameWithTag()
 	if err != nil {
@@ -217,6 +225,10 @@ func (labib *localAgentBuildInfoBuilder) searchImage() (map[string]*utils.Result
 		}
 		manifest, err := getManifest(resultMap, labib.buildInfoBuilder.serviceManager, labib.buildInfoBuilder.repositoryDetails.key)
 		if err != nil {
+			if IsXrayDownloadBlockedError(err) {
+				// The tag folder holds manifest.json, but Xray blocks reading it. Return the folder to build from it.
+				return resultMap, nil, err
+			}
 			return nil, nil, err
 		}
 		if manifest != nil && labib.resolveAndVerifyManifest(manifest) {

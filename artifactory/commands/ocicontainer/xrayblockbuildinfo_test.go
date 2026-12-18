@@ -1,0 +1,291 @@
+package ocicontainer
+
+import (
+	"errors"
+	"io"
+	"sort"
+	"strings"
+	"testing"
+
+	buildinfo "github.com/jfrog/build-info-go/entities"
+	"github.com/jfrog/jfrog-client-go/artifactory/services/utils"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	testManifest       = "docker-local/app/1/manifest.json"
+	testListSha256     = "list-sha256"
+	testPlatformFolder = "app/sha256:platform"
+)
+
+var testDiffIds = []string{"sha256:diff1", "sha256:diff2"}
+
+type fakeInspectContainerManager struct {
+	ContainerManager
+	details LocalImageDetails
+	err     error
+}
+
+func (f *fakeInspectContainerManager) Inspect(*Image) (*LocalImageDetails, error) {
+	return &f.details, f.err
+}
+
+func (f *fakeInspectContainerManager) OsCompatibility(*Image) (string, string, error) {
+	return "linux", "amd64", nil
+}
+
+// Answers the AQL searches of a manifest list: the search of the folders that hold the local image config,
+// and the search of the files of these folders.
+type fakeListAqlManager struct {
+	*fakeFatManifestManager
+	configFolders string
+	folderFiles   string
+}
+
+func (f *fakeListAqlManager) Aql(aql string) (io.ReadCloser, error) {
+	f.queries = append(f.queries, aql)
+	if strings.Contains(aql, `"name":"`+digestToLayer(localConfigSha)+`"`) {
+		return io.NopCloser(strings.NewReader(f.configFolders)), nil
+	}
+	return io.NopCloser(strings.NewReader(f.folderFiles)), nil
+}
+
+// The files of the local image: its manifest, its config and its two layers, in the given folder.
+func imageFolderItems(folder string) []utils.ResultItem {
+	return []utils.ResultItem{
+		{Repo: "docker-local", Path: folder, Name: ManifestJsonFile, Actual_Sha1: "manifest-sha1", Actual_Md5: "manifest-md5", Sha256: "manifest-sha256"},
+		{Repo: "docker-local", Path: folder, Name: digestToLayer(localConfigSha), Actual_Sha1: "config-sha1", Actual_Md5: "config-md5", Sha256: "config-sha256"},
+		{Repo: "docker-local", Path: folder, Name: "sha256__layer2", Actual_Sha1: "layer2-sha1", Actual_Md5: "layer2-md5", Sha256: "layer2"},
+		{Repo: "docker-local", Path: folder, Name: "sha256__layer1", Actual_Sha1: "layer1-sha1", Actual_Md5: "layer1-md5", Sha256: "layer1"},
+	}
+}
+
+func aqlResponse(items []utils.ResultItem) string {
+	var results []string
+	for _, item := range items {
+		results = append(results, `{"repo":"`+item.Repo+`","path":"`+item.Path+`","name":"`+item.Name+`","actual_sha1":"`+item.Actual_Sha1+`","actual_md5":"`+item.Actual_Md5+`","sha256":"`+item.Sha256+`"}`)
+	}
+	return `{"results":[` + strings.Join(results, ",") + `]}`
+}
+
+// Creates a builder of a pushed single manifest image whose manifest.json Xray blocks.
+// The tag folder holds the files of the local image.
+func newXrayBlockedTagFolderBuilder(t *testing.T) (*localAgentBuildInfoBuilder, *fakeFatManifestManager, *fakeInspectContainerManager) {
+	manager := &fakeFatManifestManager{
+		xrayBlocked: map[string]bool{testManifest: true},
+		tagFolder:   imageFolderItems("app/1"),
+	}
+	labib := newLocalAgentTestBuilder(t, manager, localConfigSha)
+	containerManager := &fakeInspectContainerManager{details: LocalImageDetails{Id: localConfigSha, LayerDiffIds: testDiffIds}}
+	labib.containerManager = containerManager
+	return labib, manager, containerManager
+}
+
+// Creates a builder of a pushed manifest list whose list.manifest.json Xray blocks.
+// The tag folder holds the list, and the platform folder the files of the local image.
+func newXrayBlockedListBuilder(t *testing.T) (*localAgentBuildInfoBuilder, *fakeListAqlManager, *fakeInspectContainerManager) {
+	fatManager := &fakeFatManifestManager{
+		xrayBlocked: map[string]bool{testFatManifest: true},
+		tagFolder:   []utils.ResultItem{{Repo: "docker-local", Path: "app/1", Name: FatManifestJsonFile, Actual_Sha1: "list-sha1", Actual_Md5: "list-md5", Sha256: testListSha256}},
+	}
+	manager := &fakeListAqlManager{
+		fakeFatManifestManager: fatManager,
+		configFolders:          aqlResponse([]utils.ResultItem{{Repo: "docker-local", Path: testPlatformFolder, Name: digestToLayer(localConfigSha)}}),
+		folderFiles:            aqlResponse(imageFolderItems(testPlatformFolder)),
+	}
+	labib := newLocalAgentTestBuilder(t, fatManager, localConfigSha)
+	labib.buildInfoBuilder.serviceManager = manager
+	containerManager := &fakeInspectContainerManager{details: LocalImageDetails{Id: sha256Prefix + testListSha256, LayerDiffIds: testDiffIds}}
+	labib.containerManager = containerManager
+	return labib, manager, containerManager
+}
+
+func assertImageModule(t *testing.T, module buildinfo.Module, expectedId string) {
+	assert.Equal(t, expectedId, module.Id)
+	assert.Equal(t, buildinfo.Docker, module.Type)
+	// The manifest, the config and the layers sorted by name, with their checksums from the search results.
+	assert.Equal(t, []string{ManifestJsonFile, digestToLayer(localConfigSha), "sha256__layer1", "sha256__layer2"}, artifactNames(module))
+	assert.Equal(t, buildinfo.Checksum{Sha1: "manifest-sha1", Md5: "manifest-md5", Sha256: "manifest-sha256"}, module.Artifacts[0].Checksum)
+	assert.Equal(t, "json", module.Artifacts[0].Type)
+	assert.Equal(t, buildinfo.Checksum{Sha1: "config-sha1", Md5: "config-md5", Sha256: "config-sha256"}, module.Artifacts[1].Checksum)
+	assert.Equal(t, buildinfo.Checksum{Sha1: "layer1-sha1", Md5: "layer1-md5", Sha256: "layer1"}, module.Artifacts[2].Checksum)
+	assert.Empty(t, module.Dependencies)
+}
+
+func folderFiles(folder string) []string {
+	return []string{folder + "/" + ManifestJsonFile, folder + "/" + digestToLayer(localConfigSha), folder + "/sha256__layer1", folder + "/sha256__layer2"}
+}
+
+func TestBuildFromTagFolderOnXrayBlock(t *testing.T) {
+	testCases := []struct {
+		name    string
+		diffIds []string
+	}{
+		{name: "distinct layers", diffIds: testDiffIds},
+		// The registry stores a layer that the image holds twice only once.
+		{name: "repeated layer", diffIds: []string{"sha256:diff1", "sha256:diff2", "sha256:diff1"}},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Setenv(BuildInfoOnXrayBlockEnv, "true")
+			labib, manager, containerManager := newXrayBlockedTagFolderBuilder(t)
+			containerManager.details.LayerDiffIds = testCase.diffIds
+
+			buildInfo, err := labib.Build("")
+			require.NoError(t, err)
+			require.NotNil(t, buildInfo)
+			require.Len(t, buildInfo.Modules, 1)
+			assertImageModule(t, buildInfo.Modules[0], "app:1")
+			assert.Equal(t, "app/1/sha256__layer1", buildInfo.Modules[0].Artifacts[2].Path)
+			assert.Equal(t, map[string]string{"docker.image.id": localConfigSha, "docker.image.tag": "my.jfrog.io/docker-local/app:1"}, buildInfo.Modules[0].Properties)
+
+			// Every file of the image gets the build properties, so promotion copies them.
+			sort.Strings(manager.taggedFiles)
+			assert.Equal(t, folderFiles("app/1"), manager.taggedFiles)
+			assert.Len(t, *labib.GetLayers(), 4)
+		})
+	}
+}
+
+func TestBuildFromTagFolderOnXrayBlockSkipTaggingLayers(t *testing.T) {
+	t.Setenv(BuildInfoOnXrayBlockEnv, "true")
+	labib, manager, _ := newXrayBlockedTagFolderBuilder(t)
+	labib.SetSkipTaggingLayers(true)
+	buildInfo, err := labib.Build("my-module")
+	require.NoError(t, err)
+	require.NotNil(t, buildInfo)
+	assert.Equal(t, "my-module", buildInfo.Modules[0].Id)
+	assert.Empty(t, manager.taggedFiles)
+	// The layers are still returned for the detailed summary.
+	assert.Len(t, *labib.GetLayers(), 4)
+}
+
+// When the image files can't be told for sure, or without the opt-in, the Xray block error is returned as before.
+func TestBuildFromTagFolderOnXrayBlockReturnsBlockError(t *testing.T) {
+	testCases := []struct {
+		name   string
+		optIn  string
+		modify func(labib *localAgentBuildInfoBuilder, manager *fakeFatManifestManager, containerManager *fakeInspectContainerManager)
+	}{
+		{name: "no opt-in", optIn: ""},
+		{name: "opt-in false", optIn: "false"},
+		{name: "pull", optIn: "true", modify: func(labib *localAgentBuildInfoBuilder, _ *fakeFatManifestManager, _ *fakeInspectContainerManager) {
+			labib.commandType = Pull
+		}},
+		// SkipDockerImageIdVerificationEnv leaves the local image id empty.
+		{name: "no local image id", optIn: "true", modify: func(labib *localAgentBuildInfoBuilder, _ *fakeFatManifestManager, _ *fakeInspectContainerManager) {
+			labib.buildInfoBuilder.imageSha2 = ""
+		}},
+		{name: "config of another image", optIn: "true", modify: func(labib *localAgentBuildInfoBuilder, _ *fakeFatManifestManager, _ *fakeInspectContainerManager) {
+			labib.buildInfoBuilder.imageSha2 = "sha256:other"
+		}},
+		// A blob of an earlier push of the tag.
+		{name: "extra blob", optIn: "true", modify: func(_ *localAgentBuildInfoBuilder, manager *fakeFatManifestManager, _ *fakeInspectContainerManager) {
+			manager.tagFolder = append(manager.tagFolder, utils.ResultItem{Repo: "docker-local", Path: "app/1", Name: "sha256__stale"})
+		}},
+		{name: "missing layer", optIn: "true", modify: func(_ *localAgentBuildInfoBuilder, _ *fakeFatManifestManager, containerManager *fakeInspectContainerManager) {
+			containerManager.details.LayerDiffIds = append(containerManager.details.LayerDiffIds, "sha256:diff3")
+		}},
+		{name: "unexpected file", optIn: "true", modify: func(_ *localAgentBuildInfoBuilder, manager *fakeFatManifestManager, containerManager *fakeInspectContainerManager) {
+			manager.tagFolder = append(manager.tagFolder, utils.ResultItem{Repo: "docker-local", Path: "app/1", Name: "layer3.marker"})
+			containerManager.details.LayerDiffIds = append(containerManager.details.LayerDiffIds, "sha256:diff3")
+		}},
+		{name: "inspect fails", optIn: "true", modify: func(_ *localAgentBuildInfoBuilder, _ *fakeFatManifestManager, containerManager *fakeInspectContainerManager) {
+			containerManager.err = errors.New("inspect failed")
+		}},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Setenv(BuildInfoOnXrayBlockEnv, testCase.optIn)
+			labib, manager, containerManager := newXrayBlockedTagFolderBuilder(t)
+			if testCase.modify != nil {
+				testCase.modify(labib, manager, containerManager)
+			}
+			buildInfo, err := labib.Build("")
+			assert.True(t, IsXrayDownloadBlockedError(err), "expected the Xray block error, got: %v", err)
+			assert.Nil(t, buildInfo)
+			assert.Empty(t, manager.taggedFiles)
+		})
+	}
+}
+
+func TestBuildFromPlatformFolderOnXrayBlock(t *testing.T) {
+	t.Setenv(BuildInfoOnXrayBlockEnv, "true")
+	labib, manager, _ := newXrayBlockedListBuilder(t)
+
+	buildInfo, err := labib.Build("")
+	require.NoError(t, err)
+	require.NotNil(t, buildInfo)
+	require.Len(t, buildInfo.Modules, 2)
+	listModule := buildInfo.Modules[0]
+	assert.Equal(t, "app:1", listModule.Id)
+	assert.Equal(t, []string{FatManifestJsonFile}, artifactNames(listModule))
+	assert.Equal(t, buildinfo.Checksum{Sha1: "list-sha1", Md5: "list-md5", Sha256: testListSha256}, listModule.Artifacts[0].Checksum)
+	assert.Equal(t, map[string]string{"docker.image.tag": "my.jfrog.io/docker-local/app:1"}, listModule.Properties)
+	assertImageModule(t, buildInfo.Modules[1], "linux/amd64/app:1")
+	assert.Equal(t, "app:1", buildInfo.Modules[1].Parent)
+	assert.Equal(t, testPlatformFolder+"/sha256__layer1", buildInfo.Modules[1].Artifacts[2].Path)
+
+	// The folders that hold the local config are searched in both the local and the remote cache formats.
+	require.Len(t, manager.queries, 2)
+	assert.Contains(t, manager.queries[0], `"$match":"app/sha256:*"`)
+	assert.Contains(t, manager.queries[0], `"$match":"app/sha256__*"`)
+	assert.Contains(t, manager.queries[1], `"path": {"$eq": "`+testPlatformFolder+`"}`)
+
+	expectedTagged := append([]string{"app/1/" + FatManifestJsonFile}, folderFiles(testPlatformFolder)...)
+	sort.Strings(expectedTagged)
+	sort.Strings(manager.taggedFiles)
+	assert.Equal(t, expectedTagged, manager.taggedFiles)
+	assert.Len(t, *labib.GetLayers(), 5)
+}
+
+func TestBuildFromPlatformFolderOnXrayBlockReturnsBlockError(t *testing.T) {
+	testCases := []struct {
+		name   string
+		optIn  string
+		modify func(labib *localAgentBuildInfoBuilder, manager *fakeListAqlManager, containerManager *fakeInspectContainerManager)
+	}{
+		{name: "no opt-in", optIn: ""},
+		{name: "no local image id", optIn: "true", modify: func(labib *localAgentBuildInfoBuilder, _ *fakeListAqlManager, _ *fakeInspectContainerManager) {
+			labib.buildInfoBuilder.imageSha2 = ""
+		}},
+		// The tag was pushed again by someone else.
+		{name: "list of another image", optIn: "true", modify: func(_ *localAgentBuildInfoBuilder, _ *fakeListAqlManager, containerManager *fakeInspectContainerManager) {
+			containerManager.details.Id = "sha256:other"
+		}},
+		{name: "no folder holds the config", optIn: "true", modify: func(_ *localAgentBuildInfoBuilder, manager *fakeListAqlManager, _ *fakeInspectContainerManager) {
+			manager.configFolders = `{"results":[]}`
+		}},
+		// The image was pushed with another compression, which gives another manifest.
+		{name: "two folders hold the config", optIn: "true", modify: func(_ *localAgentBuildInfoBuilder, manager *fakeListAqlManager, _ *fakeInspectContainerManager) {
+			manager.configFolders = aqlResponse([]utils.ResultItem{
+				{Repo: "docker-local", Path: testPlatformFolder, Name: digestToLayer(localConfigSha)},
+				{Repo: "docker-local", Path: "app/sha256:other", Name: digestToLayer(localConfigSha)},
+			})
+		}},
+		{name: "missing layer", optIn: "true", modify: func(_ *localAgentBuildInfoBuilder, _ *fakeListAqlManager, containerManager *fakeInspectContainerManager) {
+			containerManager.details.LayerDiffIds = append(containerManager.details.LayerDiffIds, "sha256:diff3")
+		}},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Setenv(BuildInfoOnXrayBlockEnv, testCase.optIn)
+			labib, manager, containerManager := newXrayBlockedListBuilder(t)
+			if testCase.modify != nil {
+				testCase.modify(labib, manager, containerManager)
+			}
+			buildInfo, err := labib.Build("")
+			assert.True(t, IsXrayDownloadBlockedError(err), "expected the Xray block error, got: %v", err)
+			assert.Nil(t, buildInfo)
+			assert.Empty(t, manager.taggedFiles)
+		})
+	}
+}
+
+func TestInspectImageCmd(t *testing.T) {
+	for _, containerManagerType := range []ContainerManagerType{DockerClient, Podman} {
+		cmd := (&inspectImageCmd{image: NewImage("my.jfrog.io/docker-local/app:1"), containerManager: containerManagerType}).GetCmd()
+		assert.Equal(t, []string{containerManagerType.String(), "image", "inspect", "my.jfrog.io/docker-local/app:1", "--format", inspectImageFormat}, cmd.Args)
+	}
+}
