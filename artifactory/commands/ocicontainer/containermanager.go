@@ -2,6 +2,7 @@ package ocicontainer
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -71,6 +72,8 @@ type ContainerManager interface {
 	// always perform the full verification path.
 	Id(image *Image, commandType CommandType) (string, error)
 	OsCompatibility(image *Image) (string, string, error)
+	// The id and the layers of the local image.
+	Inspect(image *Image) (*LocalImageDetails, error)
 	RunNativeCmd(cmdParams []string) error
 	GetContainerManagerType() ContainerManagerType
 }
@@ -126,6 +129,31 @@ func (containerManager *containerManager) Id(image *Image, commandType CommandTy
 		return "", err
 	}
 	return strings.Split(content, "\n")[0], nil
+}
+
+// The details of a local image, from 'image inspect'.
+type LocalImageDetails struct {
+	// The image id: the config digest with Docker's classic image store and Podman, and the manifest or index digest
+	// with Docker's containerd image store.
+	Id string `json:"Id"`
+	// The diff ids of the image layers, as in its config: the digests of the uncompressed layers, in order.
+	LayerDiffIds []string `json:"Layers"`
+}
+
+// Return the id and the layers of the local image.
+// 'image inspect' reads the image config. It doesn't export the image, and works the same for Docker with the classic or
+// the containerd image store, and for Podman.
+func (containerManager *containerManager) Inspect(image *Image) (*LocalImageDetails, error) {
+	cmd := &inspectImageCmd{image: image, containerManager: containerManager.Type}
+	content, err := cmd.RunCmd()
+	if err != nil {
+		return nil, errorutils.CheckErrorf("failed to inspect image '%s': %s %s", image.name, err.Error(), strings.TrimSpace(content))
+	}
+	details := &LocalImageDetails{}
+	if err = json.Unmarshal([]byte(strings.TrimSpace(content)), details); err != nil {
+		return nil, errorutils.CheckErrorf("failed to parse the inspection of image '%s': %s", image.name, err.Error())
+	}
+	return details, nil
 }
 
 // Return the OS and architecture on which the image runs e.g. (linux, amd64, nil).
@@ -215,6 +243,31 @@ func (getImageSystemCompatibilityCmd *getImageSystemCompatibilityCmd) RunCmd() (
 	command.Stdout = buffer
 	err := command.Run()
 	return buffer.String(), err
+}
+
+// The format of 'image inspect' that LocalImageDetails parses.
+const inspectImageFormat = `{"Id":{{json .Id}},"Layers":{{json .RootFS.Layers}}}`
+
+// Inspect the image id and layers command
+type inspectImageCmd struct {
+	image            *Image
+	containerManager ContainerManagerType
+}
+
+func (inspectImage *inspectImageCmd) GetCmd() *exec.Cmd {
+	cmd := []string{"image", "inspect", inspectImage.image.name, "--format", inspectImageFormat}
+	return exec.Command(inspectImage.containerManager.String(), cmd...)
+}
+
+func (inspectImage *inspectImageCmd) RunCmd() (string, error) {
+	command := inspectImage.GetCmd()
+	stdout, stderr := bytes.NewBuffer([]byte{}), bytes.NewBuffer([]byte{})
+	command.Stdout = stdout
+	command.Stderr = stderr
+	if err := command.Run(); err != nil {
+		return stderr.String(), err
+	}
+	return stdout.String(), nil
 }
 
 // Login command

@@ -231,6 +231,9 @@ func (pc *PushCommand) Run() error {
 	if err != nil {
 		return err
 	}
+	// When an Xray policy blocks reading the pushed manifest, and the build-info isn't skipped on an Xray block, create it
+	// from Artifactory search results. When the image files can't be told for sure, handleBuildInfoError handles the block.
+	builder.SetBuildFromSearchOnXrayBlock(!pc.skipBuildInfoOnXrayBlock)
 
 	if toCollect {
 		if err := build.SaveBuildGeneralDetails(buildName, buildNumber, pc.buildConfiguration.GetProject()); err != nil {
