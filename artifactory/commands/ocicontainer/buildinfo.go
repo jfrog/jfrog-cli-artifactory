@@ -571,16 +571,27 @@ func getModuleIdByManifest(manifest ManifestDetails, baseModuleId string) string
 }
 
 func (builder *buildInfoBuilder) createPushBuildProperties(imageManifest *manifest, candidateLayers map[string]*utils.ResultItem) (artifacts []buildinfo.Artifact, dependencies []buildinfo.Dependency, imageLayers []utils.ResultItem, err error) {
+	manifestItem := candidateLayers[ManifestJsonFile]
+	if manifestItem == nil {
+		return nil, nil, nil, errorutils.CheckErrorf(`couldn't find the manifest.json file of image "%s" in Artifactory`, builder.image.name)
+	}
+	configLayerName := digestToLayer(builder.imageSha2)
+	configItem := candidateLayers[configLayerName]
+	if configItem == nil {
+		return nil, nil, nil, errorutils.CheckErrorf(`couldn't find the config layer "%s" of image "%s" next to its manifest.json in Artifactory (%s). The image found by its tag may not be the image that was pushed`,
+			configLayerName, builder.image.name, manifestItem.Path)
+	}
+
 	// Add artifacts.
-	artifacts = append(artifacts, getManifestArtifact(candidateLayers[ManifestJsonFile]))
-	artifacts = append(artifacts, candidateLayers[digestToLayer(builder.imageSha2)].ToArtifact())
+	artifacts = append(artifacts, getManifestArtifact(manifestItem))
+	artifacts = append(artifacts, configItem.ToArtifact())
 
 	// Add layers.
-	imageLayers = append(imageLayers, *candidateLayers[ManifestJsonFile])
-	imageLayers = append(imageLayers, *candidateLayers[digestToLayer(builder.imageSha2)])
+	imageLayers = append(imageLayers, *manifestItem)
+	imageLayers = append(imageLayers, *configItem)
 
 	totalLayers := len(imageManifest.Layers)
-	totalDependencies, err := builder.totalDependencies(candidateLayers[digestToLayer(builder.imageSha2)])
+	totalDependencies, err := builder.totalDependencies(configItem)
 	if err != nil {
 		return nil, nil, nil, err
 	}
