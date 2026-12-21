@@ -51,6 +51,9 @@ func (r GitHubSkillRequest) Validate() error {
 	if r.Tag != "" && r.Commit != "" {
 		return fmt.Errorf("a tag and a commit cannot both be set")
 	}
+	if IsVersionLabel(r.Tag) {
+		return fmt.Errorf("%q is a version label, not a tag or a commit, and the server cannot resolve it. Use a tag or the full 40-character commit (shown as the commit by list, search and install)", r.Tag)
+	}
 	if r.Commit != "" && !commitPattern.MatchString(r.Commit) {
 		return fmt.Errorf("invalid commit %q: use the full 40-character commit id", r.Commit)
 	}
@@ -143,7 +146,7 @@ func classifyDownloadFailure(status int, body []byte, skill, repoKey string) err
 		text = fmt.Sprintf("download of '%s' from repository '%s' was denied (403). You may lack read permission. %s", skill, repoKey, msg)
 	case http.StatusNotFound:
 		kind = BlockNotFound
-		text = fmt.Sprintf("skill '%s' was not found at the requested source, tag or commit: %s", skill, msg)
+		text = fmt.Sprintf("skill '%s' was not found at the requested source, tag or commit: %s. A commit must be the full 40-character commit.", skill, msg)
 	case http.StatusBadRequest:
 		kind = BlockBadRequest
 		text = msg
@@ -308,51 +311,14 @@ func SplitRef(ref string) (tag, commit string) {
 	return ref, ""
 }
 
-var (
-	pseudoVersionPattern = regexp.MustCompile(`^0\.0\.0-\d{14}-[0-9a-f]{12}$`)
-	shortCommitPattern   = regexp.MustCompile(`^[0-9a-fA-F]{7,39}$`)
-)
+// pseudoVersionPattern matches the label that the server shows for a commit without a tag:
+// 0.0.0-<time>-<12 characters of the commit>.
+var pseudoVersionPattern = regexp.MustCompile(`^0\.0\.0-\d{14}-[0-9a-f]{12}$`)
 
-// ResolveRefToCommit turns a --version value that the server does not accept into the full commit of an
-// already downloaded skill. The server accepts only a tag or a full commit. A label from list or search
-// (0.0.0-<time>-<sha12>) and a short commit are looked up in the commit field of search.
-// It returns the commit, or "" when ref is a tag or a full commit and needs no lookup.
-// A pseudo-version or a short commit that is not cached, or that matches several commits, is an error.
-func ResolveRefToCommit(serverDetails *config.ServerDetails, repoKey, source, skill, ref string) (string, error) {
-	ref = strings.TrimSpace(ref)
-	isPseudo := pseudoVersionPattern.MatchString(ref)
-	isShort := shortCommitPattern.MatchString(ref) && !commitPattern.MatchString(ref)
-	if !isPseudo && !isShort {
-		return "", nil
-	}
-	entries, complete, err := searchAllEntries(serverDetails, repoKey, skill)
-	if err != nil {
-		return "", fmt.Errorf("could not resolve version %q: %w", ref, err)
-	}
-	if !complete {
-		// A partial list cannot show that the ref matches one commit only.
-		return "", fmt.Errorf("could not resolve version %q: skill '%s' has more than %d cached versions. Use a tag or the full 40-character commit", ref, skill, lookupMaxPages*lookupPageSize)
-	}
-	return matchRefToCommit(entries, source, skill, ref, isPseudo)
-}
-
-func matchRefToCommit(entries []SkillEntry, source, skill, ref string, isPseudo bool) (string, error) {
-	var commits []string
-	for _, e := range entries {
-		if e.Name != skill || !strings.EqualFold(e.Source, source) || !commitPattern.MatchString(e.Commit) {
-			continue
-		}
-		if (isPseudo && e.Version == ref) || (!isPseudo && strings.HasPrefix(strings.ToLower(e.Commit), strings.ToLower(ref))) {
-			commits = append(commits, strings.ToLower(e.Commit))
-		}
-	}
-	switch len(commits) {
-	case 1:
-		return commits[0], nil
-	case 0:
-		return "", fmt.Errorf("version %q of skill '%s' from '%s' is not cached in this repository. Use a tag or the full 40-character commit", ref, skill, source)
-	}
-	return "", fmt.Errorf("version %q of skill '%s' from '%s' matches more than one commit. Use a tag or the full 40-character commit", ref, skill, source)
+// IsVersionLabel reports whether value is a 0.0.0-<time>-<sha12> label. The server does not accept it
+// as a tag or a commit, and the CLI cannot map an older label back to a commit.
+func IsVersionLabel(value string) bool {
+	return pseudoVersionPattern.MatchString(strings.TrimSpace(value))
 }
 
 // SourceFlags holds --source.

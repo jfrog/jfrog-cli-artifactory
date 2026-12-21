@@ -108,7 +108,7 @@ func (sc *SearchCommand) runSkillsAPISearch() error {
 				Repository:  repo,
 				Description: item.Description,
 				Source:      item.Source,
-				Commit:      common.ShortCommit(item.Commit),
+				Commit:      item.Commit,
 			})
 		}
 		if total > sc.offset+len(items) {
@@ -145,6 +145,7 @@ func (sc *SearchCommand) printResults(results []agentcommon.SearchResultRow) err
 		TableTitle:      "Skills",
 		EmptyTableLabel: "No skills found",
 		NotFoundMessage: "No skills found matching '%s'.",
+		WrapWords:       true,
 	})
 }
 

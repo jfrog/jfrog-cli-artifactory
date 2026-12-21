@@ -42,7 +42,8 @@ type repoListRow struct {
 	Version     string `json:"version" col-name:"Version"`
 	Description string `json:"description" col-name:"Description"`
 	Source      string `json:"source" col-name:"Source"`
-	// Commit is set for GitHub skills only. The table shows 12 characters.
+	// Commit is the full commit of a GitHub skill (empty for local skills). It is the value that
+	// install --version accepts; the version column can hold a label that --version does not accept.
 	Commit string `json:"commit,omitempty" col-name:"Commit" omitempty:"true"`
 }
 
@@ -198,7 +199,7 @@ func (lc *ListCommand) listRepoSkills() error {
 			Version:     item.Version,
 			Description: item.Description,
 			Source:      sourceLabel,
-			Commit:      common.ShortCommit(item.Commit),
+			Commit:      item.Commit,
 		})
 	}
 	if lc.filter != "" && lc.limit > 0 && len(results) > lc.limit {
@@ -281,9 +282,6 @@ func (lc *ListCommand) listLocalSkills() error {
 		installedVer := strings.TrimSpace(meta.Version)
 		if manifest != nil && strings.TrimSpace(manifest.InstalledVersion) != "" {
 			installedVer = strings.TrimSpace(manifest.InstalledVersion)
-			if manifest.Source != "" {
-				installedVer = common.ShortCommit(installedVer)
-			}
 		}
 		row := localListRow{
 			Name:        entry.Name(),
@@ -377,7 +375,7 @@ func (lc *ListCommand) printRepoResults(results []repoListRow) error {
 		log.Info("No skills found.")
 		return nil
 	}
-	return coreutils.PrintTable(results, "Skills", "No skills found", false)
+	return coreutils.PrintTableWrapWords(results, "Skills", "No skills found", false)
 }
 
 func (lc *ListCommand) printLocalResults(results []localListRow) error {
@@ -396,7 +394,7 @@ func (lc *ListCommand) printLocalResults(results []localListRow) error {
 		log.Info("No skills found.")
 		return nil
 	}
-	return coreutils.PrintTable(results, "Skills", "No skills found", false)
+	return coreutils.PrintTableWrapWords(results, "Skills", "No skills found", false)
 }
 
 // RunList is the CLI action for `jf agent skills list`.

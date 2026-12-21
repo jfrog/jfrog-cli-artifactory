@@ -549,6 +549,7 @@ const (
 	agentLimit          = "agent-" + limit
 	agentOffset         = "agent-offset"
 	skillSource         = "skill-source"
+	skillAllowGitHub    = "skill-allow-github-install"
 	agentFilter         = "agent-filter"
 	agentSortBy         = "agent-" + sortBy
 	agentSortOrder      = "agent-" + sortOrder
@@ -918,7 +919,7 @@ var commandFlags = map[string][]string{
 		url, user, password, accessToken, serverId, repo, agentFormat,
 	},
 	SkillsInstall: {
-		url, user, password, accessToken, serverId, repo, version, skillSource, harness, projectDir, agentGlobal, installPath, agentFormat, agentQuiet,
+		url, user, password, accessToken, serverId, repo, version, skillSource, skillAllowGitHub, harness, projectDir, agentGlobal, installPath, agentFormat, agentQuiet,
 	},
 	SkillsUpdate: {
 		url, user, password, accessToken, serverId, repo, version, skillSource, harness, projectDir, agentGlobal, installPath, agentFormat, agentQuiet, dryRun, agentForce,
@@ -1261,6 +1262,7 @@ var flagsMap = map[string]components.Flag{
 	agentLimit:          components.NewStringFlag(limit, "Maximum number of skills to return. Fetches all by default.", components.SetMandatoryFalse()),
 	agentOffset:         components.NewStringFlag("offset", "Number of results to skip (paging). Search only.", components.SetMandatoryFalse()),
 	skillSource:         components.NewStringFlag("source", "GitHub repository of the skill as owner/repo. Installs the skill through a Skills remote repository, or a virtual repository with a GitHub remote member. Without it, the skill is a local skill, or a GitHub skill already downloaded through the repository.", components.SetMandatoryFalse()),
+	skillAllowGitHub:    components.NewBoolFlag("allow-github-install", "[Default: false] Install a GitHub skill that was already downloaded through the repository, without --source and without asking. Without it, the command asks in a terminal and fails in quiet or CI mode. Environment variable: JFROG_SKILLS_ALLOW_GITHUB_INSTALL.", components.WithBoolDefaultValueFalse()),
 	agentFilter:         components.NewStringFlag("filter", "With --repo: keep only skills whose name, description or source contains this text.", components.SetMandatoryFalse()),
 	agentSortBy:         components.NewStringFlag(sortBy, "Field to sort by. With --repo: updated (default), downloads. With --harness: name (default, only option).", components.SetMandatoryFalse()),
 	agentSortOrder:      components.NewStringFlag(sortOrder, "Sort order for --harness. Supported: asc (default), desc. Not supported with --repo.", components.SetMandatoryFalse()),

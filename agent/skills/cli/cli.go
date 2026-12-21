@@ -31,7 +31,7 @@ func GetSubCommands() []components.Command {
 			Name:        "install",
 			Flags:       flagkit.GetCommandFlags(flagkit.SkillsInstall),
 			Aliases:     []string{"add"},
-			Description: "Install a skill from Artifactory (alias: add). Local skill: --version. GitHub skill, through a remote or virtual repository: --source owner/repo, with --version as a Git tag, a full 40-character commit, or a version or short commit shown by list or search (default: latest commit of the default branch). Without --source, a skill that has no local version is looked up among the GitHub skills already downloaded through the repository. The command asks before it installs one. In quiet or CI mode it fails, unless JFROG_SKILLS_DISABLE_QUIET_FAILURE=true.",
+			Description: "Install a skill from Artifactory (alias: add). Local skill: --version. GitHub skill, through a remote or virtual repository: --source owner/repo, with --version as a Git tag or the full 40-character commit (default: latest commit of the default branch). The 0.0.0-<time>-<commit> label shown by list and search is not accepted as --version. Without --source, a skill that has no local version is looked up among the GitHub skills already downloaded through the repository. The command asks before it installs one. In quiet or CI mode it fails, unless --allow-github-install or JFROG_SKILLS_ALLOW_GITHUB_INSTALL=true is set.",
 			Arguments:   getInstallArguments(),
 			Action:      install.RunInstall,
 		},

@@ -5,7 +5,10 @@ import agentcommon "github.com/jfrog/jfrog-cli-artifactory/agent/common"
 const (
 	PackageType = "skills"
 	RepoEnvVar  = "JFROG_SKILLS_REPO"
-	RepoLabel   = "skills"
+	// EnvAllowGitHubInstall (or --allow-github-install) lets install use a GitHub skill that is not local,
+	// without --source and without asking.
+	EnvAllowGitHubInstall = "JFROG_SKILLS_ALLOW_GITHUB_INSTALL"
+	RepoLabel             = "skills"
 
 	// SearchNamePropertyKey is the Artifactory property key for skills name search (--prop).
 	SearchNamePropertyKey = "skill.name"

@@ -165,37 +165,32 @@ func TestInstallGitHub_HarnessCursor_FullCommit(t *testing.T) {
 	assert.Equal(t, commitA, m.RequestedRef)
 }
 
-// Two harnesses and a pseudo-version: the CLI resolves it through search and downloads with &commit=.
-func TestInstallGitHub_TwoHarnesses_PseudoVersionResolvedThroughSearch(t *testing.T) {
-	fake := &fakeSkillsServer{
-		downloadCommit: commitA, downloadLabel: labelA,
-		searchResults: []map[string]any{{"name": "find-skills", "version": labelA, "commit": commitA, "source": "vercel-labs/skills"}},
-	}
-	project := t.TempDir()
-	ic := NewInstallCommand().SetServerDetails(fake.start(t)).SetRepoKey("skills").SetSlug("find-skills").
-		SetSource("vercel-labs/skills").SetVersion(labelA).
-		SetAgents([]common.AgentSpec{claudeHarness(), cursorHarness()}).SetProjectDir(project).SetQuiet(true)
-	require.NoError(t, ic.Run())
-
-	q := fake.downloadQuery()
-	assert.Contains(t, q, "commit="+commitA)
-	assert.NotContains(t, q, "tag=")
-	for _, dir := range []string{".claude", ".cursor"} {
-		m := readManifest(t, filepath.Join(project, dir, "skills", "find-skills"))
-		assert.Equal(t, labelA, m.RequestedRef)
-		assert.Equal(t, commitA, m.InstalledVersion)
-	}
-}
-
-// A pseudo-version that is not cached: an error, and no download call.
-func TestInstallGitHub_PseudoVersionNotCached(t *testing.T) {
-	fake := &fakeSkillsServer{downloadCommit: commitA}
+// The server accepts a tag or a full commit only, and the CLI cannot map an older label back to a commit.
+// A 0.0.0-<time>-<sha12> label is rejected before any search or download call.
+func TestInstallGitHub_VersionLabelIsRejectedBeforeAnyCall(t *testing.T) {
+	fake := &fakeSkillsServer{downloadCommit: commitA, searchResults: []map[string]any{
+		{"name": "find-skills", "version": labelA, "commit": commitA, "source": "vercel-labs/skills"},
+	}}
 	ic := NewInstallCommand().SetServerDetails(fake.start(t)).SetRepoKey("skills").SetSlug("find-skills").
 		SetSource("vercel-labs/skills").SetVersion(labelA).SetInstallPath(t.TempDir()).SetQuiet(true)
 	err := ic.Run()
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not cached")
+	assert.Contains(t, err.Error(), "version label")
+	assert.Contains(t, err.Error(), "full 40-character commit")
 	assert.Zero(t, fake.calls("/api/v1/download"))
+	assert.Zero(t, fake.calls("/api/v1/search"))
+}
+
+// A short commit is not special: the CLI sends it to the server as a tag, with no search. A tag named like a
+// short commit (deadbeef) works. A short commit that is not a tag gets the not found error of the server.
+func TestInstallGitHub_ShortCommitIsSentAsTag(t *testing.T) {
+	fake := &fakeSkillsServer{downloadCommit: commitA, downloadLabel: labelA}
+	ic := NewInstallCommand().SetServerDetails(fake.start(t)).SetRepoKey("skills").SetSlug("find-skills").
+		SetSource("vercel-labs/skills").SetVersion("deadbeef").SetInstallPath(t.TempDir()).SetQuiet(true)
+	require.NoError(t, ic.Run())
+	assert.Contains(t, fake.downloadQuery(), "tag=deadbeef")
+	assert.NotContains(t, fake.downloadQuery(), "commit=")
+	assert.Zero(t, fake.calls("/api/v1/search"))
 }
 
 // Several sources and no --source: in quiet mode the command fails and lists the sources. Nothing is downloaded.
@@ -265,8 +260,9 @@ func TestInstallGitHub_SingleKnownSourceWithoutSource(t *testing.T) {
 	}
 }
 
-// In quiet or CI mode a GitHub skill is never installed without --source, unless
-// JFROG_SKILLS_DISABLE_QUIET_FAILURE=true allows it. The opt-in cannot choose between several sources.
+// In quiet or CI mode a GitHub skill is never installed without --source, unless --allow-github-install or
+// JFROG_SKILLS_ALLOW_GITHUB_INSTALL=true allows it. JFROG_SKILLS_DISABLE_QUIET_FAILURE is another opt-in (evidence of
+// local skills) and does not allow it. The opt-in cannot choose between several sources.
 func TestInstallGitHub_QuietOptIn(t *testing.T) {
 	oneSource := []map[string]any{{"name": "find-skills", "version": labelA, "commit": commitA, "source": "vercel-labs/skills"}}
 	twoSources := []map[string]any{
@@ -275,23 +271,27 @@ func TestInstallGitHub_QuietOptIn(t *testing.T) {
 	}
 	tests := []struct {
 		name         string
-		optIn        string
+		env          map[string]string
+		flag         bool
 		version      string
 		results      []map[string]any
 		wantDownload bool
 		wantErr      string
 	}{
-		{name: "no version, fails by default", results: oneSource, wantErr: "JFROG_SKILLS_DISABLE_QUIET_FAILURE"},
-		{name: "no version, opt-in installs the one source", optIn: "true", results: oneSource, wantDownload: true},
-		{name: "no version, opt-in false still fails", optIn: "false", results: oneSource, wantErr: "pass --source owner/repo"},
-		{name: "no version, opt-in cannot choose between sources", optIn: "true", results: twoSources, wantErr: "several GitHub sources"},
-		{name: "version, fails by default", version: "v1.2.0", results: oneSource, wantErr: "JFROG_SKILLS_DISABLE_QUIET_FAILURE"},
-		{name: "version, opt-in uses it as a tag", optIn: "true", version: "v1.2.0", results: oneSource, wantDownload: true},
+		{name: "no version, fails by default", results: oneSource, wantErr: "--allow-github-install"},
+		{name: "no version, the error names the variable", results: oneSource, wantErr: "JFROG_SKILLS_ALLOW_GITHUB_INSTALL"},
+		{name: "no version, the flag installs the one source", flag: true, results: oneSource, wantDownload: true},
+		{name: "no version, the variable installs the one source", env: map[string]string{"JFROG_SKILLS_ALLOW_GITHUB_INSTALL": "true"}, results: oneSource, wantDownload: true},
+		{name: "no version, the variable set to false still fails", env: map[string]string{"JFROG_SKILLS_ALLOW_GITHUB_INSTALL": "false"}, results: oneSource, wantErr: "pass --source owner/repo"},
+		{name: "no version, the evidence opt-in does not allow it", env: map[string]string{"JFROG_SKILLS_DISABLE_QUIET_FAILURE": "true"}, results: oneSource, wantErr: "pass --source owner/repo"},
+		{name: "no version, the opt-in cannot choose between sources", flag: true, results: twoSources, wantErr: "several GitHub sources"},
+		{name: "version, fails by default", version: "v1.2.0", results: oneSource, wantErr: "--allow-github-install"},
+		{name: "version, the flag uses it as a tag", flag: true, version: "v1.2.0", results: oneSource, wantDownload: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.optIn != "" {
-				t.Setenv(agentcommon.EnvDisableQuietFailureSkills, tt.optIn)
+			for key, value := range tt.env {
+				t.Setenv(key, value)
 			}
 			previous := askYesNo
 			t.Cleanup(func() { askYesNo = previous })
@@ -301,7 +301,7 @@ func TestInstallGitHub_QuietOptIn(t *testing.T) {
 			}
 			fake := &fakeSkillsServer{downloadCommit: commitA, downloadLabel: labelA, searchResults: tt.results}
 			ic := NewInstallCommand().SetServerDetails(fake.start(t)).SetRepoKey("skills").SetSlug("find-skills").
-				SetInstallPath(t.TempDir()).SetQuiet(true)
+				SetInstallPath(t.TempDir()).SetQuiet(true).SetAllowGitHubInstall(tt.flag)
 			if tt.version != "" {
 				ic.SetVersion(tt.version)
 			}
@@ -315,10 +315,30 @@ func TestInstallGitHub_QuietOptIn(t *testing.T) {
 			require.NoError(t, err)
 			assert.Contains(t, fake.downloadQuery(), "source=vercel-labs%2Fskills")
 			if tt.version != "" {
-				assert.Contains(t, fake.downloadQuery(), "tag=v1.2.0")
+				assert.Contains(t, fake.downloadQuery(), "tag="+tt.version)
 			}
 		})
 	}
+}
+
+// With the opt-in, a terminal does not ask either.
+func TestInstallGitHub_OptInSkipsTheQuestion(t *testing.T) {
+	if agentcommon.IsNonInteractive() {
+		t.Skip("the question is asked only in an interactive terminal")
+	}
+	previous := askYesNo
+	t.Cleanup(func() { askYesNo = previous })
+	askYesNo = func(string, bool) bool {
+		t.Error("the opt-in must skip the question")
+		return false
+	}
+	fake := &fakeSkillsServer{downloadCommit: commitA, downloadLabel: labelA, searchResults: []map[string]any{
+		{"name": "find-skills", "version": labelA, "commit": commitA, "source": "vercel-labs/skills"},
+	}}
+	ic := NewInstallCommand().SetServerDetails(fake.start(t)).SetRepoKey("skills").SetSlug("find-skills").
+		SetInstallPath(t.TempDir()).SetAllowGitHubInstall(true)
+	require.NoError(t, ic.Run())
+	assert.Contains(t, fake.downloadQuery(), "source=vercel-labs%2Fskills")
 }
 
 // Nothing found without --source: the error asks for --source.

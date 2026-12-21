@@ -2,6 +2,8 @@ package common
 
 import (
 	"encoding/json"
+	"io"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -133,4 +135,43 @@ func TestWithVersionPrefix(t *testing.T) {
 	assert.Equal(t, "0123456789ab", WithVersionPrefix("0123456789ab"), "a short commit gets no prefix")
 	assert.Equal(t, "0123456789abcdef0123456789abcdef01234567", WithVersionPrefix("0123456789abcdef0123456789abcdef01234567"), "a full commit gets no prefix")
 	assert.Equal(t, "v123456789012.0", WithVersionPrefix("123456789012.0"), "a version with a dot is not a commit")
+}
+
+// captureStdout returns what fn prints to standard output.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+	original := os.Stdout
+	os.Stdout = writer
+	defer func() { os.Stdout = original }()
+	fn()
+	require.NoError(t, writer.Close())
+	out, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	return string(out)
+}
+
+// The JSON summary of a GitHub skill has the label (or tag) in version and the full commit in commit.
+// A local skill has no commit field.
+func TestPrintInstallSummaryWithCommit_JSON(t *testing.T) {
+	label := "0.0.0-20261204153020-0123456789ab"
+	commit := "0123456789abcdef0123456789abcdef01234567"
+	rows := []SummaryRow{{Agent: "cursor", Scope: "project", Path: "/p", Status: SummaryStatusOK, Detail: SummaryDetailOKInstall}}
+
+	out := captureStdout(t, func() {
+		require.NoError(t, PrintInstallSummaryWithCommit("Skill", "s", label, commit, rows, "json"))
+	})
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &payload))
+	assert.Equal(t, label, payload["version"])
+	assert.Equal(t, commit, payload["commit"])
+
+	out = captureStdout(t, func() {
+		require.NoError(t, PrintInstallSummary("Skill", "s", "1.0.0", rows, "json"))
+	})
+	payload = map[string]any{}
+	require.NoError(t, json.Unmarshal([]byte(out), &payload))
+	assert.Equal(t, "1.0.0", payload["version"])
+	assert.NotContains(t, payload, "commit", "a local skill has no commit")
 }

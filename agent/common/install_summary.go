@@ -54,8 +54,10 @@ type SummaryRow struct {
 }
 
 type summaryJSON struct {
-	Slug    string       `json:"slug"`
-	Version string       `json:"version"`
+	Slug    string `json:"slug"`
+	Version string `json:"version"`
+	// Commit is the full commit of a GitHub skill. It is the value that --version accepts.
+	Commit  string       `json:"commit,omitempty"`
 	Results []SummaryRow `json:"results"`
 }
 
@@ -139,11 +141,18 @@ func PrintUpdateAllSummary(entityLabel string, results []UpdateAllSummaryRow, fo
 // PrintInstallSummary renders a table or JSON summary of an install/update run.
 // entityLabel is used in the table heading (e.g. "Skill" or "Plugin").
 func PrintInstallSummary(entityLabel, slug, version string, results []SummaryRow, format string) error {
+	return PrintInstallSummaryWithCommit(entityLabel, slug, version, "", results, format)
+}
+
+// PrintInstallSummaryWithCommit is PrintInstallSummary for a GitHub skill. version is the label or the tag.
+// commit is the full commit: the table prints it after the results, and JSON has it in the commit field. It is
+// the value that --version accepts. An empty commit prints nothing.
+func PrintInstallSummaryWithCommit(entityLabel, slug, version, commit string, results []SummaryRow, format string) error {
 	if len(results) == 0 {
 		return nil
 	}
 	if strings.EqualFold(format, "json") {
-		payload := summaryJSON{Slug: slug, Version: version, Results: results}
+		payload := summaryJSON{Slug: slug, Version: version, Commit: commit, Results: results}
 		data, err := json.MarshalIndent(payload, "", "  ")
 		if err != nil {
 			return fmt.Errorf("failed to marshal install summary: %w", err)
@@ -154,6 +163,9 @@ func PrintInstallSummary(entityLabel, slug, version string, results []SummaryRow
 	log.Info(entityLabel + " installation summary for '" + slug + "' " + WithVersionPrefix(version) + ":")
 	if err := coreutils.PrintTableWrapWords(results, "Installed", "No "+strings.ToLower(entityLabel)+"s installed", false); err != nil {
 		log.Warn("Failed to render install summary: " + err.Error())
+	}
+	if commit != "" {
+		log.Info("Commit: " + commit)
 	}
 	return nil
 }

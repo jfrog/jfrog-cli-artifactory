@@ -95,12 +95,12 @@ func RunUpdate(c *components.Context) error {
 		serverDetails: serverDetails, repoKey: repoKey, slug: slug, source: ghSource,
 		requestedVersion: requestedVersion, quiet: quiet, dryRun: dryRun, force: force, tmpDir: tmpDir,
 	}
-	results, displays, err := run.runGroups(groups)
+	results, displays, commits, err := run.runGroups(groups)
 	if err != nil {
 		return err
 	}
 
-	if err := agentcommon.PrintInstallSummary("Skill", slug, summaryVersion(displays, format), results, format); err != nil {
+	if err := agentcommon.PrintInstallSummaryWithCommit("Skill", slug, summaryVersion(displays, format), strings.Join(commits, ", "), results, format); err != nil {
 		return err
 	}
 	if dryRun {
@@ -129,16 +129,20 @@ type updateRun struct {
 }
 
 // updateGroup downloads the skill once for the group and updates its targets. It returns the summary
-// rows and the version that the group was updated to.
-func (u *updateRun) updateGroup(group pinGroup) ([]agentcommon.SummaryRow, string, error) {
+// rows, the version to show, and the full commit of a GitHub skill (empty for a local skill).
+func (u *updateRun) updateGroup(group pinGroup) ([]agentcommon.SummaryRow, string, string, error) {
 	groupDir, err := os.MkdirTemp(u.tmpDir, "group-*")
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to create temp dir: %w", err)
+		return nil, "", "", fmt.Errorf("failed to create temp dir: %w", err)
 	}
 
 	targetVersion, targetDisplay, unzipDir, err := u.resolveGroupVersion(group, groupDir)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
+	}
+	commit := ""
+	if u.source != "" && common.IsFullCommit(targetVersion) {
+		commit = targetVersion
 	}
 
 	checks := preUpdateTargets(group.targets, targetVersion, targetDisplay, updatePin{source: u.source, ref: group.ref}, u.force, u.quiet)
@@ -149,22 +153,22 @@ func (u *updateRun) updateGroup(group pinGroup) ([]agentcommon.SummaryRow, strin
 
 	if u.dryRun {
 		logDryRun(u.slug, targetDisplay, checks)
-		return results, targetDisplay, nil
+		return results, targetDisplay, commit, nil
 	}
 	if len(updatable) == 0 {
-		return results, targetDisplay, nil
+		return results, targetDisplay, commit, nil
 	}
 
 	if u.source == "" {
 		unzipDir, err = u.cmd.FetchAndExtractTo(groupDir)
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
 	}
 	for _, preUpdateCheck := range updatable {
 		results = append(results, updateOneSkill(unzipDir, u.cmd, preUpdateCheck))
 	}
-	return results, targetDisplay, nil
+	return results, targetDisplay, commit, nil
 }
 
 // resolveGroupVersion finds the version that the group updates to. A GitHub skill is downloaded now, to
@@ -332,20 +336,23 @@ func planGroups(slug string, sourceFlags common.SourceFlags, requestedVersion st
 
 // runGroups updates every group. With one group, its error is returned. With several groups, a failed
 // group is shown as failed rows and the other groups continue.
-func (u *updateRun) runGroups(groups []pinGroup) (results []agentcommon.SummaryRow, displays []string, err error) {
+func (u *updateRun) runGroups(groups []pinGroup) (results []agentcommon.SummaryRow, displays, commits []string, err error) {
 	for _, group := range groups {
-		groupResults, display, groupErr := u.updateGroup(group)
+		groupResults, display, commit, groupErr := u.updateGroup(group)
 		if groupErr != nil {
 			if len(groups) == 1 {
-				return nil, nil, groupErr
+				return nil, nil, nil, groupErr
 			}
 			groupResults = failedRows(group.targets, groupErr)
 		} else {
 			displays = appendUnique(displays, display)
+			if commit != "" {
+				commits = appendUnique(commits, commit)
+			}
 		}
 		results = append(results, groupResults...)
 	}
-	return results, displays, nil
+	return results, displays, commits, nil
 }
 
 // summaryVersion joins the versions that the groups updated to. JSON keeps the raw values. The table

@@ -49,6 +49,8 @@ type InstallCommand struct {
 	requestedRef string
 	// label is the version label sent by the server for a GitHub skill; it can be empty.
 	label string
+	// allowGitHub is --allow-github-install: use a cached GitHub skill without --source and without asking.
+	allowGitHub bool
 }
 
 func NewInstallCommand() *InstallCommand {
@@ -125,6 +127,15 @@ func (ic *InstallCommand) Label() string { return ic.label }
 // when the server sent no label.
 func (ic *InstallCommand) DisplayVersion() string { return ic.displayVersion() }
 
+// fullCommit is the full commit of a GitHub skill, or empty for a local skill. It is the value that --version
+// accepts, so the summary prints it next to the label.
+func (ic *InstallCommand) fullCommit() string {
+	if ic.IsGitHub() && common.IsFullCommit(ic.version) {
+		return ic.version
+	}
+	return ""
+}
+
 func (ic *InstallCommand) displayVersion() string {
 	if ic.IsGitHub() {
 		if ic.label != "" {
@@ -133,6 +144,12 @@ func (ic *InstallCommand) displayVersion() string {
 		return common.ShortCommit(ic.version)
 	}
 	return ic.version
+}
+
+// SetAllowGitHubInstall is --allow-github-install. The environment variable JFROG_SKILLS_ALLOW_GITHUB_INSTALL does the same.
+func (ic *InstallCommand) SetAllowGitHubInstall(allow bool) *InstallCommand {
+	ic.allowGitHub = allow
+	return ic
 }
 
 func (ic *InstallCommand) SetQuiet(quiet bool) *InstallCommand {
@@ -214,7 +231,7 @@ func (ic *InstallCommand) Run() error {
 	results := ic.CopyExtractedToTargets(unzipDir, installTargets)
 
 	if !ic.suppressSummary {
-		if err := agentcommon.PrintInstallSummary("Skill", ic.slug, ic.displayVersion(), results, ic.format); err != nil {
+		if err := agentcommon.PrintInstallSummaryWithCommit("Skill", ic.slug, ic.displayVersion(), ic.fullCommit(), results, ic.format); err != nil {
 			return err
 		}
 	}
@@ -351,17 +368,7 @@ func sourceName(source string) string {
 // fetchGitHubSkill downloads the skill with GET api/v1/download?source=&skill=. GitHub skills carry
 // no JFrog evidence, so the evidence check and the Xray status diagnosis are skipped.
 func (ic *InstallCommand) fetchGitHubSkill(tmpDir string) (string, error) {
-	// The server accepts only a tag or a full commit. Resolve a label or a short commit from list and search.
-	requested := ic.tag
-	if ic.tag != "" {
-		commit, err := common.ResolveRefToCommit(ic.serverDetails, ic.repoKey, ic.source, ic.slug, ic.tag)
-		if err != nil {
-			return "", err
-		}
-		if commit != "" {
-			ic.tag, ic.commit = "", commit
-		}
-	}
+	// The server accepts only a tag or a full commit. A label or a short commit is not resolved here.
 	req := common.GitHubSkillRequest{Source: ic.source, Skill: ic.slug, Tag: ic.tag, Commit: ic.commit}
 	result, err := common.DownloadSkillFromSource(ic.serverDetails, ic.repoKey, req, tmpDir)
 	if err != nil {
@@ -373,11 +380,8 @@ func (ic *InstallCommand) fetchGitHubSkill(tmpDir string) (string, error) {
 	}
 	ic.version = result.Commit
 	ic.label = result.Label
-	log.Info("Skills from GitHub carry no evidence. The evidence check is skipped.")
+	log.Warn("Skills from GitHub carry no evidence. The evidence check is skipped.")
 	ic.requestedRef = req.RequestedRef()
-	if requested != "" {
-		ic.requestedRef = requested
-	}
 	unzipDir := filepath.Join(tmpDir, "contents")
 	if err := agentcommon.UnzipFileWithLimits(result.ZipPath, unzipDir, gitHubZipLimits); err != nil {
 		return "", fmt.Errorf("unzip failed: %w", err)
@@ -420,18 +424,18 @@ func (ic *InstallCommand) resolveExplicitVersion() error {
 // tryVersionAsGitHubRef asks to use --version as a tag or a commit of a known GitHub source.
 // It returns true when a source is chosen and the GitHub ref is prepared.
 func (ic *InstallCommand) tryVersionAsGitHubRef() (bool, error) {
-	// Never replace a requested local version with a GitHub skill without the user's say. When the command
-	// cannot ask, it fails, unless JFROG_SKILLS_DISABLE_QUIET_FAILURE=true allows it.
-	cannotAsk := ic.cannotAsk()
-	if cannotAsk && !unattendedGitHubAllowed() {
-		return false, fmt.Errorf("skill '%s' has no local versions in repository '%s'. To use --version as a GitHub tag or commit, %s", ic.slug, ic.repoKey, unattendedHint())
+	// Never replace a requested local version with a GitHub skill without the user's say. A terminal asks.
+	// A command that cannot ask fails, unless --allow-github-install or JFROG_SKILLS_ALLOW_GITHUB_INSTALL allows it.
+	allowed := ic.githubInstallAllowed()
+	if ic.cannotAsk() && !allowed {
+		return false, fmt.Errorf("skill '%s' has no local versions in repository '%s'. To use --version as a GitHub tag or commit, %s", ic.slug, ic.repoKey, githubInstallHint())
 	}
 	sources := ic.knownSources()
 	if len(sources) == 0 {
 		return false, nil
 	}
-	if cannotAsk {
-		log.Warn(fmt.Sprintf("Skill '%s' has no local version '%s'. Using it as a tag or commit of GitHub source(s) %s without asking, because %s is true.", ic.slug, ic.version, strings.Join(sources, ", "), agentcommon.EnvDisableQuietFailureSkills))
+	if allowed {
+		log.Warn(fmt.Sprintf("Skill '%s' has no local version '%s'. Using it as a tag or commit of GitHub source(s) %s without asking, because %s.", ic.slug, ic.version, strings.Join(sources, ", "), githubInstallReason()))
 	} else if err := ic.confirmVersionAsGitHubRef(sources); err != nil {
 		// One known source is not enough: the user asked for a local version, so ask before the
 		// value is used as a GitHub tag or commit. With several sources, the user picks one.
@@ -489,28 +493,35 @@ func (ic *InstallCommand) cannotAsk() bool {
 	return ic.quiet || agentcommon.IsNonInteractive()
 }
 
-// unattendedGitHubAllowed reports whether JFROG_SKILLS_DISABLE_QUIET_FAILURE lets a command that cannot ask
-// install a GitHub skill without --source. It is the same opt-in that lets a skill without evidence install.
-func unattendedGitHubAllowed() bool {
-	return !agentcommon.ShouldFailOnMissingEvidenceForSkills()
+// githubInstallAllowed reports whether --allow-github-install or JFROG_SKILLS_ALLOW_GITHUB_INSTALL=true lets
+// the command use a GitHub skill without --source and without asking. It is a separate opt-in from
+// JFROG_SKILLS_DISABLE_QUIET_FAILURE, which controls the evidence check of local skills.
+func (ic *InstallCommand) githubInstallAllowed() bool {
+	return ic.allowGitHub || agentcommon.IsEnvTrue(common.EnvAllowGitHubInstall)
 }
 
-// unattendedHint tells how to install a GitHub skill when the command cannot ask.
-func unattendedHint() string {
-	return fmt.Sprintf("pass --source owner/repo, or set %s=true to allow it", agentcommon.EnvDisableQuietFailureSkills)
+// githubInstallReason names the opt-in that allowed the install, for the log.
+func githubInstallReason() string {
+	return "--allow-github-install or " + common.EnvAllowGitHubInstall + " is set"
+}
+
+// githubInstallHint tells how to install a GitHub skill when the command cannot ask.
+func githubInstallHint() string {
+	return fmt.Sprintf("pass --source owner/repo, or use --allow-github-install (or set %s=true) to allow it", common.EnvAllowGitHubInstall)
 }
 
 // confirmKnownSources runs when the skill has no local version and only GitHub sources are known. A GitHub
-// skill is third-party content, so the command never picks one without the user's say. In a terminal, it asks
-// when there is one source, and the user picks one in chooseSource when there are several. When it cannot ask
-// (quiet or CI), it fails, unless JFROG_SKILLS_DISABLE_QUIET_FAILURE=true allows it.
+// skill is third-party content, so the command never picks one without the user's say. With the opt-in
+// (--allow-github-install or JFROG_SKILLS_ALLOW_GITHUB_INSTALL=true), it goes on and warns. Otherwise a terminal
+// asks when there is one source, and the user picks one in chooseSource when there are several. A command
+// that cannot ask (quiet or CI) fails.
 func (ic *InstallCommand) confirmKnownSources(sources []string) error {
-	if ic.cannotAsk() {
-		if !unattendedGitHubAllowed() {
-			return fmt.Errorf("skill '%s' is not a local skill in repository '%s', but it is known from GitHub source(s) %s: %s", ic.slug, ic.repoKey, strings.Join(sources, ", "), unattendedHint())
-		}
-		log.Warn(fmt.Sprintf("Skill '%s' has no local version in repository '%s'. Installing it from GitHub source(s) %s without asking, because %s is true.", ic.slug, ic.repoKey, strings.Join(sources, ", "), agentcommon.EnvDisableQuietFailureSkills))
+	if ic.githubInstallAllowed() {
+		log.Warn(fmt.Sprintf("Skill '%s' has no local version in repository '%s'. Installing it from GitHub source(s) %s without asking, because %s.", ic.slug, ic.repoKey, strings.Join(sources, ", "), githubInstallReason()))
 		return nil
+	}
+	if ic.cannotAsk() {
+		return fmt.Errorf("skill '%s' is not a local skill in repository '%s', but it is known from GitHub source(s) %s: %s", ic.slug, ic.repoKey, strings.Join(sources, ", "), githubInstallHint())
 	}
 	if len(sources) != 1 {
 		return nil
@@ -723,6 +734,7 @@ func RunInstall(c *components.Context) error {
 			SetSlug(slug).
 			SetVersion(version).
 			SetSource(sourceFlags.Source).
+			SetAllowGitHubInstall(c.GetBoolFlagValue("allow-github-install")).
 			SetInstallPath(flags.AbsoluteInstallBaseDir).
 			SetFormat(format).
 			SetQuiet(quiet).
@@ -735,6 +747,7 @@ func RunInstall(c *components.Context) error {
 		SetSlug(slug).
 		SetVersion(version).
 		SetSource(sourceFlags.Source).
+		SetAllowGitHubInstall(c.GetBoolFlagValue("allow-github-install")).
 		SetAgents(flags.Specs).
 		SetGlobal(flags.IsGlobal).
 		SetProjectDir(flags.ProjectDirAbs).

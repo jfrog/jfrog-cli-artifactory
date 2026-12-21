@@ -28,6 +28,8 @@ type PrintSearchResultsOptions struct {
 	TableTitle      string
 	EmptyTableLabel string
 	NotFoundMessage string
+	// WrapWords wraps a cell that is wider than its column at a space or a "/" (for example a full commit).
+	WrapWords bool
 }
 
 // PrintSearchResults prints search rows as a table or JSON.
@@ -43,6 +45,9 @@ func PrintSearchResults(rows []SearchResultRow, opts PrintSearchResultsOptions) 
 		}
 		fmt.Println(string(data))
 		return nil
+	}
+	if opts.WrapWords {
+		return coreutils.PrintTableWrapWords(rows, opts.TableTitle, opts.EmptyTableLabel, false)
 	}
 	return coreutils.PrintTable(rows, opts.TableTitle, opts.EmptyTableLabel, false)
 }

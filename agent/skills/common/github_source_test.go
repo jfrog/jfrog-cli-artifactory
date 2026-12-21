@@ -213,39 +213,44 @@ func TestDownloadLabelHeader(t *testing.T) {
 	}
 }
 
-func TestMatchRefToCommit(t *testing.T) {
-	other := "0123456789abcdefffffffffffffffffffffffff"
-	label := "0.0.0-20261204153020-0123456789ab"
-	entries := []SkillEntry{
-		{Name: "s", Source: "o/r", Version: label, Commit: testCommit},
-		{Name: "s", Source: "x/y", Version: "v1.0.0", Commit: other},
-		{Name: "other", Source: "o/r", Version: "0.0.0-20261204153020-aaaaaaaaaaaa", Commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+// The server accepts a tag or a full commit only. A 0.0.0-<time>-<sha12> label cannot be mapped back to a commit,
+// because search and list return only the newest cached version. The CLI rejects it before any network call.
+func TestIsVersionLabel(t *testing.T) {
+	tests := []struct {
+		value string
+		want  bool
+	}{
+		{"0.0.0-20261204153020-0123456789ab", true},
+		{" 0.0.0-20261204153020-0123456789ab ", true},
+		{"0.0.0-20261204153020-0123456789", false},
+		{"0.0.0-2026120415302-0123456789ab", false},
+		{"1.2.3", false},
+		{"v1.2.0", false},
+		{"deadbeef", false},
+		{testCommit, false},
+		{"", false},
 	}
-	got, err := matchRefToCommit(entries, "o/r", "s", label, true)
-	require.NoError(t, err)
-	assert.Equal(t, testCommit, got)
-	got, err = matchRefToCommit(entries, "o/r", "s", "0123456", false)
-	require.NoError(t, err)
-	assert.Equal(t, testCommit, got)
-	// A pseudo-version that is not cached is an error.
-	_, err = matchRefToCommit(entries, "o/r", "s", "0.0.0-20261204153020-bbbbbbbbbbbb", true)
-	assert.ErrorContains(t, err, "not cached")
-	// A short commit that is not cached is an error.
-	_, err = matchRefToCommit(entries, "o/r", "s", "1234567", false)
-	assert.ErrorContains(t, err, "not cached")
-	// A short value that matches two commits is an error.
-	entries = append(entries, SkillEntry{Name: "s", Source: "o/r", Version: "v2", Commit: "0123456789abcdef9999999999999999999999ff"})
-	_, err = matchRefToCommit(entries, "o/r", "s", "0123456", false)
-	assert.ErrorContains(t, err, "more than one")
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			assert.Equal(t, tt.want, IsVersionLabel(tt.value))
+		})
+	}
 }
 
-func TestResolveRefToCommitSkipsTagsAndFullCommits(t *testing.T) {
-	// No server call: a tag and a full commit need no lookup.
-	for _, ref := range []string{"v1.2.0", testCommit, "main"} {
-		got, err := ResolveRefToCommit(nil, "skills", "o/r", "s", ref)
-		require.NoError(t, err)
-		assert.Empty(t, got)
-	}
+func TestValidateRejectsLabelAndKeepsShortValuesAsTags(t *testing.T) {
+	label := "0.0.0-20261204153020-0123456789ab"
+	err := GitHubSkillRequest{Source: "o/r", Skill: "s", Tag: label}.Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "version label")
+	assert.Contains(t, err.Error(), "full 40-character commit")
+
+	// A short commit is not special: it is a tag name for the server. A tag named deadbeef is valid.
+	tag, commit := SplitRef("deadbeef")
+	assert.Equal(t, "deadbeef", tag)
+	assert.Empty(t, commit)
+	assert.NoError(t, GitHubSkillRequest{Source: "o/r", Skill: "s", Tag: "deadbeef"}.Validate())
+	assert.NoError(t, GitHubSkillRequest{Source: "o/r", Skill: "s", Tag: "v1.2.0"}.Validate())
+	assert.NoError(t, GitHubSkillRequest{Source: "o/r", Skill: "s", Commit: testCommit}.Validate())
 }
 
 func TestDiscoverSourcesExactName(t *testing.T) {
