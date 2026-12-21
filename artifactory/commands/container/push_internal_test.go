@@ -97,6 +97,17 @@ func TestHandleBuildInfoError(t *testing.T) {
 		pc := NewPushCommand(ocicontainer.DockerClient).SetSkipBuildInfoOnXrayBlock(true)
 		assert.NoError(t, pc.handleBuildInfoError(xrayBlocked))
 	})
+	t.Run("flag set with detailed summary sets an empty result", func(t *testing.T) {
+		pc := NewPushCommand(ocicontainer.DockerClient).SetSkipBuildInfoOnXrayBlock(true)
+		pc.SetDetailedSummary(true)
+		require.NoError(t, pc.handleBuildInfoError(xrayBlocked))
+		result := pc.Result()
+		require.NotNil(t, result, "the legacy commands print the result, so it must be set")
+		require.NotNil(t, result.Reader())
+		defer func() { assert.NoError(t, result.Reader().Close()) }()
+		assert.Zero(t, result.SuccessCount())
+		assert.Zero(t, result.FailCount())
+	})
 	t.Run("flag not set fails with a hint", func(t *testing.T) {
 		err := NewPushCommand(ocicontainer.DockerClient).handleBuildInfoError(xrayBlocked)
 		require.Error(t, err)

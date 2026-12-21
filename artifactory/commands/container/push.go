@@ -86,6 +86,10 @@ func (pc *PushCommand) handleBuildInfoError(err error) error {
 		log.Warn(fmt.Sprintf("The image '%s' was pushed, but an Xray policy blocks reading it from Artifactory (HTTP 403), "+
 			"so its build-info can't be collected. Skipping build-info collection.", pc.ImageTag()))
 		log.Debug(err.Error())
+		if pc.IsDetailedSummary() && pc.result == nil {
+			// The detailed summary lists no layers, as when no layers are found. The callers print the result, so it must be set.
+			return pc.layersMapToFileTransferDetails("", &[]servicesutils.ResultItem{})
+		}
 		return nil
 	}
 	return errorutils.CheckError(fmt.Errorf("the image '%s' was pushed, but an Xray policy blocks reading it from Artifactory, "+
