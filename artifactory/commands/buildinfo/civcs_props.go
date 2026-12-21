@@ -60,7 +60,7 @@ func extractArtifactPaths(bi *buildinfo.BuildInfo) (present []string, missingCou
 		for _, a := range m.Artifacts {
 			p := constructPresentArtifactPath(a)
 			if p == "" {
-				key := a.Path + "|" + a.Name
+				key := a.Path + "|" + a.Name + "|" + a.Sha1
 				if _, duplicate := seenMissing[key]; !duplicate {
 					seenMissing[key] = struct{}{}
 					missingCount++
@@ -135,6 +135,8 @@ func setPropsViaSpecSearch(sm artifactory.ArtifactoryServicesManager, specFiles 
 // Never fails the build: it returns an outcome with the highest number of items a lookup returned
 // (found), the highest SetProps success count over the attempts (tagged) and the last lookup or
 // SetProps error (err, nil when the final attempt succeeded or the search came back empty).
+// Each call can sleep up to 3s across its retries. When the exact-path search fails on every attempt,
+// the build-artifacts fallback runs its own retries, so the worst-case backoff is about 6s.
 func setPropsFromSearchWithRetry(sm artifactory.ArtifactoryServicesManager, searchArtifacts func() (*content.ContentReader, error), props string) propsOutcome {
 	closeReader := func(r *content.ContentReader) {
 		if err := r.Close(); err != nil {

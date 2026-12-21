@@ -253,6 +253,17 @@ func TestExtractArtifactPaths(t *testing.T) {
 			expectedMissing: 3,
 		},
 		{
+			name: "same name and empty path with different checksums are counted separately",
+			buildInfo: &buildinfo.BuildInfo{
+				Modules: []buildinfo.Module{
+					{Artifacts: []buildinfo.Artifact{{Name: "pom.xml", Checksum: buildinfo.Checksum{Sha1: "aaa"}}}},
+					{Artifacts: []buildinfo.Artifact{{Name: "pom.xml", Checksum: buildinfo.Checksum{Sha1: "bbb"}}}},
+				},
+			},
+			expectedPresent: nil,
+			expectedMissing: 2,
+		},
+		{
 			name: "virtual repo path",
 			buildInfo: &buildinfo.BuildInfo{
 				Modules: []buildinfo.Module{
