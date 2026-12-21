@@ -3,6 +3,7 @@ package ocicontainer
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -156,21 +157,33 @@ func (ddp *DockerDependenciesBuilder) collectDetailsForDigestBasedImage(image *I
 	return layers, nil
 }
 
-// applyRepoTypeModifications applies repository-type-specific path modifications
+// applyRepoTypeModifications returns the paths to search for the image layers, in order.
+// The first path with results is used (see SearchForImageLayersInPath).
 func (ddp *DockerDependenciesBuilder) applyRepoTypeModifications(basePath string, repositoryDetails DockerRepositoryDetails) []string {
-	// for remote repositories, the image path is prefixed with "library/"
-	if repositoryDetails.RepoType == repository.Remote {
-		return []string{modifyPathForRemoteRepo(basePath)}
+	switch repositoryDetails.RepoType {
+	case repository.Remote:
+		return remoteRepoPaths(basePath)
+	case repository.Virtual:
+		// A virtual repository can contain remote and local repositories. Multi-platform images are stored in local
+		// repositories under folders like sha256:xyz, and in remote repositories under folders like sha256__xyz.
+		return appendIfMissing(remoteRepoPaths(basePath), basePath)
+	default:
+		return []string{basePath}
 	}
+}
 
-	// virtual repository can contain remote repository and local repository
-	// multi-platform images are stored in local under folders like sha256:xyz format
-	// but in remote it's stored in folders like library/sha256__xyz format
-	if repositoryDetails.RepoType == repository.Virtual {
-		return append([]string{modifyPathForRemoteRepo(basePath)}, basePath)
+// remoteRepoPaths returns the paths of an image in a remote repository cache. A remote repository that proxies
+// Docker Hub stores official images under "library/", while a remote repository that proxies another Artifactory
+// (a smart remote) stores them as the upstream repository does, without "library/".
+func remoteRepoPaths(basePath string) []string {
+	return appendIfMissing([]string{modifyPathForRemoteRepo(basePath)}, convertShaForRemoteRepo(basePath))
+}
+
+func appendIfMissing(paths []string, path string) []string {
+	if slices.Contains(paths, path) {
+		return paths
 	}
-
-	return []string{basePath}
+	return append(paths, path)
 }
 
 // createDependenciesFromResults converts search results to dependencies
