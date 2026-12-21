@@ -1,6 +1,7 @@
 package publish
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -165,6 +166,10 @@ func (pc *PublishCommand) Run() error {
 		}
 	}
 
+	// The upload goes to the given key. A virtual repository stores the file in its default deployment repository.
+	// Evidence and the Xray scan belong to the stored file, so they use that repository.
+	storedRepo := pc.storageRepo()
+
 	target := fmt.Sprintf("%s/%s/%s/", pc.repoKey, slug, version)
 	artifactsDetailsReader, err := pc.upload(zipPath, target, collectBuildInfo)
 	if err != nil {
@@ -185,13 +190,13 @@ func (pc *PublishCommand) Run() error {
 	// The upload is flat, so the artifact keeps the zip's base name. Prebuilt zips
 	// use a different name than generated ones, so derive it instead of rebuilding it.
 	zipName := filepath.Base(zipPath)
-	pc.attachEvidence(slug, version, sha256Hex, fmt.Sprintf("%s/%s/%s/%s", pc.repoKey, slug, version, zipName))
+	pc.attachEvidence(slug, version, sha256Hex, fmt.Sprintf("%s/%s/%s/%s", storedRepo, slug, version, zipName))
 
 	// Post-publish Xray scan gate check
 	artifactPath := fmt.Sprintf("%s/%s/%s", slug, version, zipName)
 	if err := common.CheckXrayGate(common.XrayGateParams{
 		ServerDetails:       pc.serverDetails,
-		RepoKey:             pc.repoKey,
+		RepoKey:             storedRepo,
 		ArtifactPath:        artifactPath,
 		Slug:                slug,
 		Version:             version,
@@ -204,6 +209,27 @@ func (pc *PublishCommand) Run() error {
 
 	log.Info(fmt.Sprintf("Skill '%s' version '%s' published successfully.", slug, version))
 	return nil
+}
+
+// storageRepo returns the repository that holds the published file: the default deployment repository of a
+// virtual repository, or the repository itself. When a virtual repository does not show its default deployment
+// repository, it warns that evidence and the Xray scan may be skipped, and returns the given key.
+func (pc *PublishCommand) storageRepo() string {
+	sm, err := utils.CreateServiceManager(pc.serverDetails, 3, 0, false)
+	if err != nil {
+		log.Debug("Could not create a service manager to read the repository settings:", err.Error())
+		return pc.repoKey
+	}
+	repo, err := agentcommon.ResolveDeploymentRepo(sm, pc.repoKey)
+	switch {
+	case errors.Is(err, agentcommon.ErrNoDeploymentRepo):
+		log.Warn(fmt.Sprintf("Could not find the repository that stores files published to '%s'. A virtual repository shows its default deployment repository only to users with update permission. Evidence and the Xray scan check may be skipped.", pc.repoKey))
+	case err != nil:
+		log.Debug(fmt.Sprintf("Could not read the settings of repository '%s': %s", pc.repoKey, err.Error()))
+	case repo != pc.repoKey:
+		log.Debug(fmt.Sprintf("Virtual repository '%s': the file is stored in '%s'.", pc.repoKey, repo))
+	}
+	return repo
 }
 
 // resolveMissingVersion handles the case where neither --version nor SKILL.md frontmatter

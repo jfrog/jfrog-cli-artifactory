@@ -1,6 +1,7 @@
 package common
 
 import (
+	"errors"
 	"slices"
 	"strings"
 
@@ -31,17 +32,32 @@ func deploymentFirst(members []string, deploymentRepo string) []string {
 	return append(ordered, members[index+1:]...)
 }
 
+// ErrNoDeploymentRepo means that a virtual repository shows no default deployment repository.
+// The setting is hidden from users without update permission, or none is set.
+var ErrNoDeploymentRepo = errors.New("the virtual repository shows no default deployment repository")
+
 // DeploymentRepo returns the repository that stores the files of a repository. For a virtual repository it is
 // the default deployment repository, because the Skills API (Xray status, delete) does not accept a virtual key.
 // For any other repository, or when the lookup fails, it returns repoKey.
 func DeploymentRepo(serviceManager artifactory.ArtifactoryServicesManager, repoKey string) string {
+	repo, _ := ResolveDeploymentRepo(serviceManager, repoKey)
+	return repo
+}
+
+// ResolveDeploymentRepo is DeploymentRepo with the reason for a fallback. On any error, repo is repoKey.
+// The error is ErrNoDeploymentRepo for a virtual repository without a visible default deployment repository,
+// or the error of the repository lookup.
+func ResolveDeploymentRepo(serviceManager artifactory.ArtifactoryServicesManager, repoKey string) (repo string, err error) {
 	var details services.VirtualRepositoryBaseParams
 	if err := serviceManager.GetRepository(repoKey, &details); err != nil {
 		log.Debug("could not read repository", repoKey+":", err.Error())
-		return repoKey
+		return repoKey, err
 	}
-	if strings.EqualFold(details.Rclass, "virtual") && details.DefaultDeploymentRepo != "" {
-		return details.DefaultDeploymentRepo
+	if !strings.EqualFold(details.Rclass, "virtual") {
+		return repoKey, nil
 	}
-	return repoKey
+	if details.DefaultDeploymentRepo == "" {
+		return repoKey, ErrNoDeploymentRepo
+	}
+	return details.DefaultDeploymentRepo, nil
 }

@@ -195,27 +195,36 @@ const (
 
 // searchAllEntries reads every page of a search, so a lookup does not miss a skill when more than one
 // page of skills match the query. It stops when all matches are read, or after lookupMaxPages pages.
-func searchAllEntries(serverDetails *config.ServerDetails, repoKey, query string) ([]SkillEntry, error) {
-	var all []SkillEntry
+// complete is false when the page limit stopped the search. Then more matches may exist.
+func searchAllEntries(serverDetails *config.ServerDetails, repoKey, query string) (entries []SkillEntry, complete bool, err error) {
+	return collectEntries(func(limit, offset int) ([]SkillEntry, int, error) {
+		return SearchSkillEntries(serverDetails, repoKey, query, limit, offset)
+	})
+}
+
+// collectEntries reads pages with fetch until it has all matches or reaches lookupMaxPages.
+func collectEntries(fetch func(limit, offset int) ([]SkillEntry, int, error)) (all []SkillEntry, complete bool, err error) {
 	for page := 0; page < lookupMaxPages; page++ {
-		entries, total, err := SearchSkillEntries(serverDetails, repoKey, query, lookupPageSize, len(all))
+		entries, total, err := fetch(lookupPageSize, len(all))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		all = append(all, entries...)
 		if len(entries) == 0 || len(all) >= total {
-			return all, nil
+			return all, true, nil
 		}
 	}
-	log.Warn(fmt.Sprintf("Search for '%s' has more than %d matches. Only the first %d were checked.", query, lookupMaxPages*lookupPageSize, lookupMaxPages*lookupPageSize))
-	return all, nil
+	return all, false, nil
 }
 
 // DiscoverSources returns the distinct GitHub sources of already downloaded skills named slug.
 func DiscoverSources(serverDetails *config.ServerDetails, repoKey, slug string) ([]string, error) {
-	entries, err := searchAllEntries(serverDetails, repoKey, slug)
+	entries, complete, err := searchAllEntries(serverDetails, repoKey, slug)
 	if err != nil {
 		return nil, err
+	}
+	if !complete {
+		log.Warn(fmt.Sprintf("Search for '%s' has more than %d matches. Only the first %d were checked.", slug, lookupMaxPages*lookupPageSize, lookupMaxPages*lookupPageSize))
 	}
 	seen := map[string]bool{}
 	var sources []string
@@ -316,9 +325,13 @@ func ResolveRefToCommit(serverDetails *config.ServerDetails, repoKey, source, sk
 	if !isPseudo && !isShort {
 		return "", nil
 	}
-	entries, err := searchAllEntries(serverDetails, repoKey, skill)
+	entries, complete, err := searchAllEntries(serverDetails, repoKey, skill)
 	if err != nil {
 		return "", fmt.Errorf("could not resolve version %q: %w", ref, err)
+	}
+	if !complete {
+		// A partial list cannot show that the ref matches one commit only.
+		return "", fmt.Errorf("could not resolve version %q: skill '%s' has more than %d cached versions. Use a tag or the full 40-character commit", ref, skill, lookupMaxPages*lookupPageSize)
 	}
 	return matchRefToCommit(entries, source, skill, ref, isPseudo)
 }

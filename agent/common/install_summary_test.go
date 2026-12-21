@@ -130,4 +130,7 @@ func TestWithVersionPrefix(t *testing.T) {
 	assert.Equal(t, "v0.0.0-20261204153020-3f2a9c1e4b7d", WithVersionPrefix("0.0.0-20261204153020-3f2a9c1e4b7d"))
 	assert.Equal(t, "main", WithVersionPrefix("main"), "a branch name gets no prefix")
 	assert.Equal(t, "release-1", WithVersionPrefix("release-1"))
+	assert.Equal(t, "0123456789ab", WithVersionPrefix("0123456789ab"), "a short commit gets no prefix")
+	assert.Equal(t, "0123456789abcdef0123456789abcdef01234567", WithVersionPrefix("0123456789abcdef0123456789abcdef01234567"), "a full commit gets no prefix")
+	assert.Equal(t, "v123456789012.0", WithVersionPrefix("123456789012.0"), "a version with a dot is not a commit")
 }

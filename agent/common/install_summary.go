@@ -3,11 +3,15 @@ package common
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/coreutils"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 )
+
+// commitIDPattern matches a full commit (40 characters) or the short form that the CLI shows (12 characters).
+var commitIDPattern = regexp.MustCompile(`^(?:[0-9a-fA-F]{12}|[0-9a-fA-F]{40})$`)
 
 // WarningError wraps an error that should be reported as a warning, not a fatal failure.
 type WarningError struct {
@@ -154,10 +158,10 @@ func PrintInstallSummary(entityLabel, slug, version string, results []SummaryRow
 	return nil
 }
 
-// WithVersionPrefix adds the "v" prefix to a version that starts with a digit. A tag such as v1.2.0,
-// a branch name or a label that starts with a letter is printed as it is.
+// WithVersionPrefix adds the "v" prefix to a version that starts with a digit. A tag such as v1.2.0, a branch
+// name, a label that starts with a letter, and a commit id (12 or 40 hexadecimal characters) are printed as they are.
 func WithVersionPrefix(version string) string {
-	if version == "" || version[0] < '0' || version[0] > '9' {
+	if version == "" || version[0] < '0' || version[0] > '9' || commitIDPattern.MatchString(version) {
 		return version
 	}
 	return "v" + version

@@ -53,6 +53,32 @@ func TestDeploymentRepo(t *testing.T) {
 	}
 }
 
+func TestResolveDeploymentRepo(t *testing.T) {
+	lookupErr := errors.New("denied")
+	tests := []struct {
+		name     string
+		manager  *repoDetailsManager
+		wantRepo string
+		wantErr  error
+	}{
+		{name: "virtual with a default deployment repository", manager: &repoDetailsManager{body: `{"rclass":"virtual","defaultDeploymentRepo":"skills-local"}`}, wantRepo: "skills-local"},
+		{name: "virtual without a default deployment repository", manager: &repoDetailsManager{body: `{"rclass":"virtual"}`}, wantRepo: "key", wantErr: ErrNoDeploymentRepo},
+		{name: "local repository", manager: &repoDetailsManager{body: `{"rclass":"local"}`}, wantRepo: "key"},
+		{name: "lookup fails", manager: &repoDetailsManager{err: lookupErr}, wantRepo: "key", wantErr: lookupErr},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo, err := ResolveDeploymentRepo(tt.manager, "key")
+			assert.Equal(t, tt.wantRepo, repo)
+			if tt.wantErr == nil {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
 func TestDeploymentFirst(t *testing.T) {
 	tests := []struct {
 		name       string

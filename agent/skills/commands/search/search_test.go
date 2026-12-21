@@ -18,3 +18,24 @@ func TestSearchResultRowShape(t *testing.T) {
 		Name: "skill-a", Version: "1.0.0", Repository: "skills-local", Description: "desc",
 	}
 }
+
+// A property search lists every match, so a page flag has no meaning. The command stops before any network call.
+func TestRunRejectsPagingWithProp(t *testing.T) {
+	tests := []struct {
+		name   string
+		limit  int
+		offset int
+	}{
+		{name: "limit", limit: 1},
+		{name: "offset", offset: 1},
+		{name: "limit and offset", limit: 1, offset: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sc := (&SearchCommand{query: "q"}).SetPropSearch(true).SetLimit(tt.limit).SetOffset(tt.offset)
+			err := sc.Run()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "cannot be used with --prop")
+		})
+	}
+}

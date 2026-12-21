@@ -230,7 +230,7 @@ func writeTargetManifest(t *testing.T, dir, source, requestedRef string) common.
 	return common.AgentTarget{DestinationDir: dir}
 }
 
-func TestResolveGitHubSourceSkipsTargetsFromAnotherSourceOrRef(t *testing.T) {
+func TestResolveGitHubSourceSkipsTargetsFromAnotherSource(t *testing.T) {
 	base := t.TempDir()
 	pinned := writeTargetManifest(t, filepath.Join(base, "pinned"), "o/r", "v1")
 	sameAgain := writeTargetManifest(t, filepath.Join(base, "same"), "O/R", "v1")
@@ -241,7 +241,53 @@ func TestResolveGitHubSourceSkipsTargetsFromAnotherSourceOrRef(t *testing.T) {
 	source, ref, matching := resolveGitHubSource(common.SourceFlags{}, "", []common.AgentTarget{pinned, sameAgain, otherRef, otherSource, local})
 	assert.Equal(t, "o/r", source)
 	assert.Equal(t, "v1", ref)
-	assert.Equal(t, []common.AgentTarget{pinned, sameAgain}, matching)
+	assert.Equal(t, []common.AgentTarget{pinned, sameAgain, otherRef}, matching, "a target of the same source keeps its own pin")
+}
+
+// Without --source and --version, each target of the source is updated by the ref that it recorded.
+func TestPlanGroupsKeepsEveryPinWithoutFlags(t *testing.T) {
+	base := t.TempDir()
+	pinnedV1 := writeTargetManifest(t, filepath.Join(base, "a"), "o/r", "v1")
+	pinnedV2 := writeTargetManifest(t, filepath.Join(base, "b"), "o/r", "v2")
+	otherSource := writeTargetManifest(t, filepath.Join(base, "c"), "x/y", "v1")
+
+	source, groups, err := planGroups("find-skills", common.SourceFlags{}, "", []common.AgentTarget{pinnedV1, pinnedV2, otherSource})
+	require.NoError(t, err)
+	assert.Equal(t, "o/r", source)
+	require.Len(t, groups, 2)
+	assert.Equal(t, pinGroup{ref: "v1", targets: []common.AgentTarget{pinnedV1}}, groups[0])
+	assert.Equal(t, pinGroup{ref: "v2", targets: []common.AgentTarget{pinnedV2}}, groups[1])
+
+	_, groups, err = planGroups("find-skills", common.SourceFlags{}, "v3", []common.AgentTarget{pinnedV1, pinnedV2})
+	require.NoError(t, err)
+	require.Len(t, groups, 1, "an explicit --version applies to every target")
+	assert.Equal(t, "v3", groups[0].ref)
+}
+
+// The same commit is not a no-op when the source or the requested ref changes: the manifest must record the new pin.
+func TestPreUpdateTargetsReinstallsWhenSourceOrRefChanges(t *testing.T) {
+	base := t.TempDir()
+	target := writeTargetManifest(t, filepath.Join(base, "t"), "o/r", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(target.DestinationDir, "SKILL.md"), []byte("---\nname: find-skills\n---\n"), 0o600))
+
+	tests := []struct {
+		name        string
+		pin         updatePin
+		wantSkipped bool
+	}{
+		{name: "same source and ref", pin: updatePin{source: "o/r", ref: "main"}, wantSkipped: true},
+		{name: "source differs in case only", pin: updatePin{source: "O/R", ref: "main"}, wantSkipped: true},
+		{name: "ref changes to a commit pin", pin: updatePin{source: "o/r", ref: commitA}},
+		{name: "ref changes to the default branch", pin: updatePin{source: "o/r", ref: ""}},
+		{name: "source changes", pin: updatePin{source: "x/y", ref: "main"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			checks := preUpdateTargets([]common.AgentTarget{target}, commitA, commitA, tt.pin, false, true)
+			require.Len(t, checks, 1)
+			assert.Equal(t, tt.wantSkipped, checks[0].alreadyAtTargetVersion)
+		})
+	}
 }
 
 func TestResolveGitHubSourceFlagsApplyToAllTargets(t *testing.T) {

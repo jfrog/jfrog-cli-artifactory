@@ -141,7 +141,7 @@ func (u *updateRun) updateGroup(group pinGroup) ([]agentcommon.SummaryRow, strin
 		return nil, "", err
 	}
 
-	checks := preUpdateTargets(group.targets, targetVersion, targetDisplay, u.force, u.quiet)
+	checks := preUpdateTargets(group.targets, targetVersion, targetDisplay, updatePin{source: u.source, ref: group.ref}, u.force, u.quiet)
 	if u.source != "" {
 		reportMovedRef(checks, group.ref, targetVersion)
 	}
@@ -233,12 +233,11 @@ func appendUnique(values []string, value string) []string {
 }
 
 // resolveGitHubSource returns the GitHub source and ref of an update, and the targets that it applies to.
-// The --source flag wins, and then all targets are used (RunUpdate keeps the pin of each target when --version
-// is not given). Without it, the first install manifest that records
-// a source decides. A target that was installed from another source or ref, or from a local repository, is
-// skipped with a warning, because one update cannot move it to this source and ref.
-// For a GitHub skill, --version is a tag or a commit; without it, the ref recorded in the manifest is reused
-// (a commit pin stays a commit, any other ref is a tag).
+// The --source flag wins, and then all targets are used. Without it, the first install manifest that records
+// a source decides. A target that was installed from another source, or from a local repository, is
+// skipped with a warning, because one update cannot move it to this source.
+// For a GitHub skill, --version is a tag or a commit and applies to every target of the source. Without it,
+// each target keeps the ref that its manifest recorded (planGroups groups the targets by that ref).
 func resolveGitHubSource(flags common.SourceFlags, version string, targets []common.AgentTarget) (source, ref string, matching []common.AgentTarget) {
 	source, ref = flags.Source, strings.TrimSpace(version)
 	if source != "" {
@@ -263,8 +262,7 @@ func resolveGitHubSource(flags common.SourceFlags, version string, targets []com
 		return "", ref, readableTargets(targets, unreadable)
 	}
 	source = manifests[chosen].Source
-	explicitRef := ref != ""
-	if !explicitRef {
+	if ref == "" {
 		ref = manifests[chosen].RequestedRef
 	}
 	for index, target := range targets {
@@ -272,13 +270,11 @@ func resolveGitHubSource(flags common.SourceFlags, version string, targets []com
 			continue
 		}
 		manifest := manifests[index]
-		sameSource := manifest != nil && strings.EqualFold(manifest.Source, source)
-		sameRef := explicitRef || (manifest != nil && manifest.RequestedRef == ref)
-		if sameSource && sameRef {
+		if manifest != nil && strings.EqualFold(manifest.Source, source) {
 			matching = append(matching, target)
 			continue
 		}
-		log.Warn(fmt.Sprintf("Skipping %s: it was installed from another source or ref than %s. Update it with --source and --version.", target.DestinationDir, source))
+		log.Warn(fmt.Sprintf("Skipping %s: it was installed from another source than %s. Update it with --source.", target.DestinationDir, source))
 	}
 	return source, ref, matching
 }
@@ -328,7 +324,7 @@ func planGroups(slug string, sourceFlags common.SourceFlags, requestedVersion st
 	if len(matching) == 0 {
 		return "", nil, fmt.Errorf("no installed copy of skill '%s' matches the source and ref of this update", slug)
 	}
-	if sourceFlags.Source != "" && strings.TrimSpace(requestedVersion) == "" {
+	if ghSource != "" && strings.TrimSpace(requestedVersion) == "" {
 		return ghSource, groupByPin(ghSource, matching), nil
 	}
 	return ghSource, []pinGroup{{ref: ghRef, targets: matching}}, nil
@@ -365,7 +361,26 @@ func summaryVersion(displays []string, format string) string {
 	return strings.Join(shown, ", ")
 }
 
-func preUpdateTargets(targets []common.AgentTarget, targetVersion, targetDisplay string, force, quiet bool) []preUpdate {
+// updatePin is the GitHub source and ref that an update installs. The source is empty for a local skill.
+type updatePin struct {
+	source string
+	ref    string
+}
+
+// changesPin reports whether the install in target was made from another source or ref than pin. Then the same
+// commit is still reinstalled, so that the manifest records the new source and ref. A local update never changes it.
+func (pin updatePin) changesPin(target common.AgentTarget) bool {
+	if pin.source == "" {
+		return false
+	}
+	manifest, err := agentcommon.ReadInstallInfoManifest(target.DestinationDir, common.SkillInfoManifestFile)
+	if err != nil || manifest == nil {
+		return false
+	}
+	return !strings.EqualFold(manifest.Source, pin.source) || manifest.RequestedRef != pin.ref
+}
+
+func preUpdateTargets(targets []common.AgentTarget, targetVersion, targetDisplay string, pin updatePin, force, quiet bool) []preUpdate {
 	out := make([]preUpdate, 0, len(targets))
 	for _, agentTarget := range targets {
 		record := preUpdate{agentTarget: agentTarget}
@@ -383,7 +398,7 @@ func preUpdateTargets(targets []common.AgentTarget, targetVersion, targetDisplay
 			continue
 		}
 		record.installedVersion = installedVersion
-		if installedVersion == targetVersion && !force {
+		if installedVersion == targetVersion && !force && !pin.changesPin(agentTarget) {
 			record.alreadyAtTargetVersion = true
 			if !quiet {
 				log.Info(fmt.Sprintf("Skipping update for agent %s at %s: already at version %s (use --force to re-download)", agentTarget.Agent.Name, agentTarget.DestinationDir, targetDisplay))

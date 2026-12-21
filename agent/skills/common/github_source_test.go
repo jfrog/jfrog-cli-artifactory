@@ -1,6 +1,7 @@
 package common
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -334,4 +335,50 @@ func TestStripControlChars(t *testing.T) {
 func TestCleanEntryStripsEveryTextField(t *testing.T) {
 	dirty := SkillEntry{Name: "n\x1b", Version: "v\x1b", Description: "d\x1b[2J", Source: "o/r\x07", Commit: "c\x00"}
 	assert.Equal(t, SkillEntry{Name: "n", Version: "v", Description: "d[2J", Source: "o/r", Commit: "c"}, cleanEntry(dirty))
+}
+
+func TestCollectEntries(t *testing.T) {
+	page := func(count int) []SkillEntry { return make([]SkillEntry, count) }
+
+	t.Run("all matches fit in the page cap", func(t *testing.T) {
+		var offsets []int
+		entries, complete, err := collectEntries(func(limit, offset int) ([]SkillEntry, int, error) {
+			offsets = append(offsets, offset)
+			if offset == 0 {
+				return page(lookupPageSize), lookupPageSize + 5, nil
+			}
+			return page(5), lookupPageSize + 5, nil
+		})
+		require.NoError(t, err)
+		assert.True(t, complete)
+		assert.Len(t, entries, lookupPageSize+5)
+		assert.Equal(t, []int{0, lookupPageSize}, offsets)
+	})
+
+	t.Run("the page cap stops the search", func(t *testing.T) {
+		calls := 0
+		entries, complete, err := collectEntries(func(limit, offset int) ([]SkillEntry, int, error) {
+			calls++
+			return page(lookupPageSize), lookupMaxPages*lookupPageSize + 1, nil
+		})
+		require.NoError(t, err)
+		assert.False(t, complete, "more matches exist than the cap reads")
+		assert.Equal(t, lookupMaxPages, calls)
+		assert.Len(t, entries, lookupMaxPages*lookupPageSize)
+	})
+
+	t.Run("an empty page ends the search", func(t *testing.T) {
+		_, complete, err := collectEntries(func(limit, offset int) ([]SkillEntry, int, error) {
+			return nil, 10, nil
+		})
+		require.NoError(t, err)
+		assert.True(t, complete)
+	})
+
+	t.Run("a search error is returned", func(t *testing.T) {
+		_, _, err := collectEntries(func(limit, offset int) ([]SkillEntry, int, error) {
+			return nil, 0, errors.New("boom")
+		})
+		require.Error(t, err)
+	})
 }

@@ -60,6 +60,9 @@ func (sc *SearchCommand) SetPropSearch(prop bool) *SearchCommand {
 
 func (sc *SearchCommand) Run() error {
 	if sc.propSearch {
+		if sc.limit > 0 || sc.offset > 0 {
+			return fmt.Errorf("--limit and --offset cannot be used with --prop: a property search lists all matches")
+		}
 		return sc.runPropSearch()
 	}
 	return sc.runSkillsAPISearch()

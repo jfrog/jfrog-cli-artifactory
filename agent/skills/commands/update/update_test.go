@@ -31,7 +31,7 @@ func TestPreUpdateTargets_NotInstalled(t *testing.T) {
 		Scope:          common.ScopeProject,
 		DestinationDir: filepath.Join(base, "missing"),
 	}
-	checks := preUpdateTargets([]common.AgentTarget{target}, "1.0.0", "1.0.0", false, true)
+	checks := preUpdateTargets([]common.AgentTarget{target}, "1.0.0", "1.0.0", updatePin{}, false, true)
 	require.Len(t, checks, 1)
 	assert.Contains(t, checks[0].failureReason, "not installed")
 }
@@ -43,7 +43,7 @@ func TestPreUpdateTargets_UpToDate(t *testing.T) {
 		Scope:          common.ScopeProject,
 		DestinationDir: dir,
 	}
-	checks := preUpdateTargets([]common.AgentTarget{target}, "2.0.0", "2.0.0", false, true)
+	checks := preUpdateTargets([]common.AgentTarget{target}, "2.0.0", "2.0.0", updatePin{}, false, true)
 	require.Len(t, checks, 1)
 	assert.True(t, checks[0].alreadyAtTargetVersion)
 	assert.Equal(t, "2.0.0", checks[0].installedVersion)
@@ -63,7 +63,7 @@ func TestPreUpdateTargets_UpToDate_UsesManifestVersion(t *testing.T) {
 		Scope:          common.ScopeProject,
 		DestinationDir: dir,
 	}
-	checks := preUpdateTargets([]common.AgentTarget{target}, "2.0.0", "2.0.0", false, true)
+	checks := preUpdateTargets([]common.AgentTarget{target}, "2.0.0", "2.0.0", updatePin{}, false, true)
 	require.Len(t, checks, 1)
 	assert.True(t, checks[0].alreadyAtTargetVersion)
 	assert.Equal(t, "2.0.0", checks[0].installedVersion)
@@ -76,7 +76,7 @@ func TestPreUpdateTargets_ForceOverridesUpToDate(t *testing.T) {
 		Scope:          common.ScopeProject,
 		DestinationDir: dir,
 	}
-	checks := preUpdateTargets([]common.AgentTarget{target}, "2.0.0", "2.0.0", true, true)
+	checks := preUpdateTargets([]common.AgentTarget{target}, "2.0.0", "2.0.0", updatePin{}, true, true)
 	require.Len(t, checks, 1)
 	assert.False(t, checks[0].alreadyAtTargetVersion)
 }
