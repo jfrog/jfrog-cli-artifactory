@@ -1,6 +1,7 @@
 package ocicontainer
 
 import (
+	"fmt"
 	"strings"
 
 	buildinfo "github.com/jfrog/build-info-go/entities"
@@ -35,7 +36,7 @@ func (rabib *RemoteAgentBuildInfoBuilder) Build(module string) (*buildinfo.Build
 		return nil, err
 	}
 	// Create build-info based on image manifest.
-	if results["manifest.json"] != nil {
+	if rabib.isSingleManifestImage(results) {
 		searchResults, manifest, err := rabib.handleManifest(results)
 		if err != nil {
 			return nil, err
@@ -48,6 +49,30 @@ func (rabib *RemoteAgentBuildInfoBuilder) Build(module string) (*buildinfo.Build
 		return nil, err
 	}
 	return rabib.buildInfoBuilder.createMultiPlatformBuildInfo(fatManifest, fatManifestDetails, multiPlatformImages, module)
+}
+
+// Decide whether the image found is a single manifest (manifest.json) or a manifest list (list.manifest.json).
+// The tag folder may hold both: a manifest left by an earlier push of the tag, next to the manifest list of the
+// current push. The manifest list is then used when its digest is the digest of the image, and the manifest isn't.
+func (rabib *RemoteAgentBuildInfoBuilder) isSingleManifestImage(results map[string]*utils.ResultItem) bool {
+	manifestResult := results[ManifestJsonFile]
+	if manifestResult == nil {
+		return false
+	}
+	fatManifestResult := results[FatManifestJsonFile]
+	if fatManifestResult == nil || rabib.manifestSha2 == "" {
+		return true
+	}
+	if getManifestDigest(fatManifestResult) == rabib.manifestSha2 && getManifestDigest(manifestResult) != rabib.manifestSha2 {
+		log.Debug(fmt.Sprintf("Both %s and %s were found for image '%s'. Using %s, whose digest is %s.",
+			ManifestJsonFile, FatManifestJsonFile, rabib.buildInfoBuilder.image.name, FatManifestJsonFile, rabib.manifestSha2))
+		return false
+	}
+	return true
+}
+
+func getManifestDigest(manifestResult *utils.ResultItem) string {
+	return manifestResult.GetProperty("docker.manifest.digest")
 }
 
 // Search for image manifest and layers in Artifactory.
@@ -133,8 +158,7 @@ func (rabib *RemoteAgentBuildInfoBuilder) searchImage() (resultMap map[string]*u
 
 // Verify manifest's sha256. Returns true if manifest is verified, false otherwise.
 func (rabib *RemoteAgentBuildInfoBuilder) isVerifiedManifest(imageManifest *utils.ResultItem) bool {
-	if imageManifest.GetProperty("docker.manifest.digest") != rabib.manifestSha2 {
-		manifestDigest := imageManifest.GetProperty("docker.manifest.digest")
+	if manifestDigest := getManifestDigest(imageManifest); manifestDigest != rabib.manifestSha2 {
 		log.Warn("Manifest digest mismatch detected. Local image digest: " + rabib.manifestSha2 + ", Repository digest: " + manifestDigest)
 		log.Info("Proceeding with SHA-based validation to ensure correct image identification...")
 		return false
