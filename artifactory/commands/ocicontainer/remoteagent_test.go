@@ -21,19 +21,19 @@ func manifestDigestProps(digest string) []utils.Property {
 
 // Creates a remote agent builder whose tag folder holds the manifest list of the image, and a manifest left by an
 // earlier push of the tag, without its config layer.
-func newStaleManifestTestBuilder(t *testing.T, manifestSha2 string) (*RemoteAgentBuildInfoBuilder, *fakeFatManifestManager) {
+func newStaleManifestTestBuilder(t *testing.T, manifestSha2 string) *RemoteAgentBuildInfoBuilder {
 	labib, manager := newFatManifestTestBuilder(t, "", localConfigSha, sha256Prefix)
 	manager.tagFolder = []utils.ResultItem{
 		{Repo: "docker-local", Path: "app/1", Name: FatManifestJsonFile, Sha256: "list", Properties: manifestDigestProps(fatManifestDigest)},
 		{Repo: "docker-local", Path: "app/1", Name: ManifestJsonFile, Sha256: "stale", Properties: manifestDigestProps(staleManifestDigest)},
 	}
 	manager.files["docker-local/app/1/"+ManifestJsonFile] = `{"config":{"digest":"` + staleConfigDigest + `"}}`
-	return &RemoteAgentBuildInfoBuilder{buildInfoBuilder: labib.buildInfoBuilder, manifestSha2: manifestSha2}, manager
+	return &RemoteAgentBuildInfoBuilder{buildInfoBuilder: labib.buildInfoBuilder, manifestSha2: manifestSha2}
 }
 
 // RTECO-1727: the manifest list of the image is used, not the manifest left by an earlier push.
 func TestRemoteAgentBuildPrefersFatManifestOfImage(t *testing.T) {
-	rabib, _ := newStaleManifestTestBuilder(t, fatManifestDigest)
+	rabib := newStaleManifestTestBuilder(t, fatManifestDigest)
 
 	buildInfo, err := rabib.Build("")
 	require.NoError(t, err)
@@ -47,7 +47,7 @@ func TestRemoteAgentBuildPrefersFatManifestOfImage(t *testing.T) {
 
 // RTECO-1727: a manifest whose config layer isn't next to it fails with an error instead of a nil pointer panic.
 func TestRemoteAgentBuildMissingConfigLayer(t *testing.T) {
-	rabib, _ := newStaleManifestTestBuilder(t, staleManifestDigest)
+	rabib := newStaleManifestTestBuilder(t, staleManifestDigest)
 
 	buildInfo, err := rabib.Build("")
 	assert.Nil(t, buildInfo)
