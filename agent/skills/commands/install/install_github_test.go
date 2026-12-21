@@ -265,6 +265,62 @@ func TestInstallGitHub_SingleKnownSourceWithoutSource(t *testing.T) {
 	}
 }
 
+// In quiet or CI mode a GitHub skill is never installed without --source, unless
+// JFROG_SKILLS_DISABLE_QUIET_FAILURE=true allows it. The opt-in cannot choose between several sources.
+func TestInstallGitHub_QuietOptIn(t *testing.T) {
+	oneSource := []map[string]any{{"name": "find-skills", "version": labelA, "commit": commitA, "source": "vercel-labs/skills"}}
+	twoSources := []map[string]any{
+		{"name": "find-skills", "version": labelA, "commit": commitA, "source": "a/one"},
+		{"name": "find-skills", "version": labelA, "commit": commitB, "source": "b/two"},
+	}
+	tests := []struct {
+		name         string
+		optIn        string
+		version      string
+		results      []map[string]any
+		wantDownload bool
+		wantErr      string
+	}{
+		{name: "no version, fails by default", results: oneSource, wantErr: "JFROG_SKILLS_DISABLE_QUIET_FAILURE"},
+		{name: "no version, opt-in installs the one source", optIn: "true", results: oneSource, wantDownload: true},
+		{name: "no version, opt-in false still fails", optIn: "false", results: oneSource, wantErr: "pass --source owner/repo"},
+		{name: "no version, opt-in cannot choose between sources", optIn: "true", results: twoSources, wantErr: "several GitHub sources"},
+		{name: "version, fails by default", version: "v1.2.0", results: oneSource, wantErr: "JFROG_SKILLS_DISABLE_QUIET_FAILURE"},
+		{name: "version, opt-in uses it as a tag", optIn: "true", version: "v1.2.0", results: oneSource, wantDownload: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.optIn != "" {
+				t.Setenv(agentcommon.EnvDisableQuietFailureSkills, tt.optIn)
+			}
+			previous := askYesNo
+			t.Cleanup(func() { askYesNo = previous })
+			askYesNo = func(string, bool) bool {
+				t.Error("a command that cannot ask must not ask")
+				return false
+			}
+			fake := &fakeSkillsServer{downloadCommit: commitA, downloadLabel: labelA, searchResults: tt.results}
+			ic := NewInstallCommand().SetServerDetails(fake.start(t)).SetRepoKey("skills").SetSlug("find-skills").
+				SetInstallPath(t.TempDir()).SetQuiet(true)
+			if tt.version != "" {
+				ic.SetVersion(tt.version)
+			}
+			err := ic.Run()
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Zero(t, fake.calls("/api/v1/download"))
+				return
+			}
+			require.NoError(t, err)
+			assert.Contains(t, fake.downloadQuery(), "source=vercel-labs%2Fskills")
+			if tt.version != "" {
+				assert.Contains(t, fake.downloadQuery(), "tag=v1.2.0")
+			}
+		})
+	}
+}
+
 // Nothing found without --source: the error asks for --source.
 func TestInstallGitHub_NothingFoundAsksForSource(t *testing.T) {
 	fake := &fakeSkillsServer{}

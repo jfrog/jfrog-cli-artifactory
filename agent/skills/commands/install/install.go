@@ -420,18 +420,21 @@ func (ic *InstallCommand) resolveExplicitVersion() error {
 // tryVersionAsGitHubRef asks to use --version as a tag or a commit of a known GitHub source.
 // It returns true when a source is chosen and the GitHub ref is prepared.
 func (ic *InstallCommand) tryVersionAsGitHubRef() (bool, error) {
-	// Never replace a requested local version with a GitHub skill without the user's say:
-	// when the command cannot ask, --source is required.
-	if ic.quiet || agentcommon.IsNonInteractive() {
-		return false, fmt.Errorf("skill '%s' has no local versions in repository '%s'. To use --version as a GitHub tag or commit, pass --source owner/repo", ic.slug, ic.repoKey)
+	// Never replace a requested local version with a GitHub skill without the user's say. When the command
+	// cannot ask, it fails, unless JFROG_SKILLS_DISABLE_QUIET_FAILURE=true allows it.
+	cannotAsk := ic.cannotAsk()
+	if cannotAsk && !unattendedGitHubAllowed() {
+		return false, fmt.Errorf("skill '%s' has no local versions in repository '%s'. To use --version as a GitHub tag or commit, %s", ic.slug, ic.repoKey, unattendedHint())
 	}
 	sources := ic.knownSources()
 	if len(sources) == 0 {
 		return false, nil
 	}
-	// One known source is not enough: the user asked for a local version, so ask before the
-	// value is used as a GitHub tag or commit. With several sources, the user picks one.
-	if err := ic.confirmVersionAsGitHubRef(sources); err != nil {
+	if cannotAsk {
+		log.Warn(fmt.Sprintf("Skill '%s' has no local version '%s'. Using it as a tag or commit of GitHub source(s) %s without asking, because %s is true.", ic.slug, ic.version, strings.Join(sources, ", "), agentcommon.EnvDisableQuietFailureSkills))
+	} else if err := ic.confirmVersionAsGitHubRef(sources); err != nil {
+		// One known source is not enough: the user asked for a local version, so ask before the
+		// value is used as a GitHub tag or commit. With several sources, the user picks one.
 		return false, err
 	}
 	source, err := ic.chooseSource(sources)
@@ -481,12 +484,33 @@ func (ic *InstallCommand) resolveWithoutFlags() error {
 	return nil
 }
 
+// cannotAsk reports whether the command cannot ask the user a question.
+func (ic *InstallCommand) cannotAsk() bool {
+	return ic.quiet || agentcommon.IsNonInteractive()
+}
+
+// unattendedGitHubAllowed reports whether JFROG_SKILLS_DISABLE_QUIET_FAILURE lets a command that cannot ask
+// install a GitHub skill without --source. It is the same opt-in that lets a skill without evidence install.
+func unattendedGitHubAllowed() bool {
+	return !agentcommon.ShouldFailOnMissingEvidenceForSkills()
+}
+
+// unattendedHint tells how to install a GitHub skill when the command cannot ask.
+func unattendedHint() string {
+	return fmt.Sprintf("pass --source owner/repo, or set %s=true to allow it", agentcommon.EnvDisableQuietFailureSkills)
+}
+
 // confirmKnownSources runs when the skill has no local version and only GitHub sources are known. A GitHub
-// skill is third-party content, so the command never picks one without the user's say: when it cannot ask,
-// --source is required; with one source it asks; with several, the user picks one in chooseSource.
+// skill is third-party content, so the command never picks one without the user's say. In a terminal, it asks
+// when there is one source, and the user picks one in chooseSource when there are several. When it cannot ask
+// (quiet or CI), it fails, unless JFROG_SKILLS_DISABLE_QUIET_FAILURE=true allows it.
 func (ic *InstallCommand) confirmKnownSources(sources []string) error {
-	if ic.quiet || agentcommon.IsNonInteractive() {
-		return fmt.Errorf("skill '%s' is not a local skill in repository '%s', but it is known from GitHub source(s) %s: pass --source owner/repo", ic.slug, ic.repoKey, strings.Join(sources, ", "))
+	if ic.cannotAsk() {
+		if !unattendedGitHubAllowed() {
+			return fmt.Errorf("skill '%s' is not a local skill in repository '%s', but it is known from GitHub source(s) %s: %s", ic.slug, ic.repoKey, strings.Join(sources, ", "), unattendedHint())
+		}
+		log.Warn(fmt.Sprintf("Skill '%s' has no local version in repository '%s'. Installing it from GitHub source(s) %s without asking, because %s is true.", ic.slug, ic.repoKey, strings.Join(sources, ", "), agentcommon.EnvDisableQuietFailureSkills))
+		return nil
 	}
 	if len(sources) != 1 {
 		return nil
