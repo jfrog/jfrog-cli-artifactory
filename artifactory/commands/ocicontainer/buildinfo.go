@@ -308,7 +308,7 @@ func GetImageTagWithDigest(filePath string) (*Image, string, error) {
 	var buildxMetaData buildxMetaData
 	data, err := os.ReadFile(filePath)
 	if errorutils.CheckError(err) != nil {
-		log.Debug("os.ReadFile failed with '%s'\n", err)
+		log.Debug(fmt.Sprintf("os.ReadFile failed with '%s'", err))
 		return nil, "", err
 	}
 	err = json.Unmarshal(data, &buildxMetaData)

@@ -53,7 +53,7 @@ func NewDockerBuildInfoBuilder(buildName, buildNumber, project string, module st
 	if module == "" {
 		module, err = biImage.GetImageShortNameWithTag()
 		if err != nil {
-			log.Warn("Failed to extract module name from image tag '%s': %s. Using entire image tag as module name.", imageTag, err.Error())
+			log.Warn(fmt.Sprintf("Failed to extract module name from image tag '%s': %s. Using entire image tag as module name.", imageTag, err.Error()))
 			module = imageTag
 		}
 	}
