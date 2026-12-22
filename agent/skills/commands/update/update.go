@@ -70,7 +70,7 @@ func RunUpdate(c *components.Context) error {
 	if err != nil {
 		return err
 	}
-	ghSource, groups, err := planGroups(slug, sourceFlags, requestedVersion, targets)
+	groups, err := planGroups(slug, sourceFlags, requestedVersion, targets)
 	if err != nil {
 		return err
 	}
@@ -92,7 +92,7 @@ func RunUpdate(c *components.Context) error {
 			SetSuppressSummary(true).
 			SetProjectDir(flags.ProjectDirAbs).
 			SetGlobal(flags.IsGlobal),
-		serverDetails: serverDetails, repoKey: repoKey, slug: slug, source: ghSource,
+		serverDetails: serverDetails, repoKey: repoKey, slug: slug,
 		requestedVersion: requestedVersion, quiet: quiet, dryRun: dryRun, force: force, tmpDir: tmpDir,
 	}
 	results, displays, commits, err := run.runGroups(groups)
@@ -101,21 +101,26 @@ func RunUpdate(c *components.Context) error {
 	}
 
 	shownVersion := summaryVersion(displays, format)
-	if len(commits) > 0 {
+	commit := ""
+	fromGitHub := anyGitHubGroup(groups)
+	if fromGitHub {
 		// A GitHub skill shows its label as the server sent it, without a "v" prefix.
 		shownVersion = strings.Join(displays, ", ")
 	}
-	if err := agentcommon.PrintInstallSummaryWithCommit("Skill", slug, shownVersion, strings.Join(commits, ", "), results, format); err != nil {
+	if len(commits) == 1 {
+		// The JSON "commit" field holds one full commit. Several commits (several pins or sources) leave it empty.
+		commit = commits[0]
+	}
+	if err := agentcommon.PrintInstallSummaryWithCommit("Skill", slug, shownVersion, commit, fromGitHub, results, format); err != nil {
 		return err
 	}
-	if dryRun {
-		return nil
-	}
+	// A dry run fails too when every target fails, as the real update does.
 	return finalError(results)
 }
 
 // pinGroup is a set of targets that are updated to the same ref (one download).
 type pinGroup struct {
+	source  string // GitHub owner/repo; empty for a local skill
 	ref     string
 	targets []common.AgentTarget
 }
@@ -125,7 +130,6 @@ type updateRun struct {
 	cmd              *install.InstallCommand
 	serverDetails    *config.ServerDetails
 	repoKey, slug    string
-	source           string
 	requestedVersion string
 	quiet            bool
 	dryRun           bool
@@ -146,25 +150,33 @@ func (u *updateRun) updateGroup(group pinGroup) ([]agentcommon.SummaryRow, strin
 		return nil, "", "", err
 	}
 	commit := ""
-	if u.source != "" && common.IsFullCommit(targetVersion) {
+	if group.source != "" && common.IsFullCommit(targetVersion) {
 		commit = targetVersion
 	}
 
-	checks := preUpdateTargets(group.targets, targetVersion, targetDisplay, updatePin{source: u.source, ref: group.ref}, u.force, u.quiet)
-	if u.source != "" {
-		reportMovedRef(checks, group.ref, targetVersion)
+	checks := preUpdateTargets(group.targets, targetVersion, targetDisplay, updatePin{source: group.source, ref: group.ref}, u.force, u.quiet)
+	if group.source != "" {
+		reportMovedRef(checks, group.source, group.ref, targetVersion)
 	}
 	results, updatable := initialResultsAndUpdatable(checks, targetDisplay)
 
 	if u.dryRun {
-		logDryRun(u.slug, targetDisplay, checks)
+		logDryRun(u.slug, targetDisplay, checks, group.source != "")
+		setRowCommit(results, commit)
+		// A target that a real update would change is not a failure. It gets a row, so that a dry run
+		// with one failed and one good target does not report that every target failed. Nothing is
+		// installed, so these rows carry no commit.
+		for _, check := range updatable {
+			results = append(results, summaryRowFor(check.agentTarget, agentcommon.SummaryStatusSkipped, "Dry run: the update was not applied."))
+		}
 		return results, targetDisplay, commit, nil
 	}
 	if len(updatable) == 0 {
+		setRowCommit(results, commit)
 		return results, targetDisplay, commit, nil
 	}
 
-	if u.source == "" {
+	if group.source == "" {
 		unzipDir, err = u.cmd.FetchAndExtractTo(groupDir)
 		if err != nil {
 			return nil, "", "", err
@@ -173,14 +185,36 @@ func (u *updateRun) updateGroup(group pinGroup) ([]agentcommon.SummaryRow, strin
 	for _, preUpdateCheck := range updatable {
 		results = append(results, updateOneSkill(unzipDir, u.cmd, preUpdateCheck))
 	}
+	setRowCommit(results, commit)
 	return results, targetDisplay, commit, nil
+}
+
+// anyGitHubGroup reports whether at least one group updates a GitHub skill.
+func anyGitHubGroup(groups []pinGroup) bool {
+	for _, group := range groups {
+		if group.source != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// setRowCommit records on each result row the full commit that its target got. Only the JSON summary shows it.
+// A failed row gets no commit, because its target did not get the new commit.
+func setRowCommit(rows []agentcommon.SummaryRow, commit string) {
+	for i := range rows {
+		if rows[i].Status == agentcommon.SummaryStatusFailed {
+			continue
+		}
+		rows[i].Commit = commit
+	}
 }
 
 // resolveGroupVersion finds the version that the group updates to. A GitHub skill is downloaded now, to
 // learn its commit, and its unzip directory is returned. A local skill resolves the version only; it is
 // downloaded later, when a target needs the update.
 func (u *updateRun) resolveGroupVersion(group pinGroup, groupDir string) (version, display, unzipDir string, err error) {
-	if u.source == "" {
+	if group.source == "" {
 		version, err = common.ResolveSkillVersion(u.serverDetails, u.repoKey, u.slug, u.requestedVersion, u.quiet)
 		if err != nil {
 			return "", "", "", err
@@ -191,7 +225,7 @@ func (u *updateRun) resolveGroupVersion(group pinGroup, groupDir string) (versio
 	if u.dryRun {
 		log.Info("Note: --dry-run downloads the GitHub skill once to learn its commit. The remote repository caches the download.")
 	}
-	u.cmd.SetSource(u.source).SetRef(group.ref)
+	u.cmd.SetSource(group.source).SetRef(group.ref)
 	unzipDir, err = u.cmd.FetchAndExtractTo(groupDir)
 	if err != nil {
 		return "", "", "", err
@@ -207,7 +241,7 @@ func groupByPin(source string, targets []common.AgentTarget) []pinGroup {
 		ref := pinOf(target, source)
 		index := indexOfRef(groups, ref)
 		if index < 0 {
-			groups = append(groups, pinGroup{ref: ref})
+			groups = append(groups, pinGroup{source: source, ref: ref})
 			index = len(groups) - 1
 		}
 		groups[index].targets = append(groups[index].targets, target)
@@ -241,20 +275,16 @@ func appendUnique(values []string, value string) []string {
 	return append(values, value)
 }
 
-// resolveGitHubSource returns the GitHub source and ref of an update, and the targets that it applies to.
-// The --source flag wins, and then all targets are used. Without it, the first install manifest that records
-// a source decides. A target that was installed from another source, or from a local repository, is
-// skipped with a warning, because one update cannot move it to this source.
-// For a GitHub skill, --version is a tag or a commit and applies to every target of the source. Without it,
-// each target keeps the ref that its manifest recorded (planGroups groups the targets by that ref).
-func resolveGitHubSource(flags common.SourceFlags, version string, targets []common.AgentTarget) (source, ref string, matching []common.AgentTarget) {
-	source, ref = flags.Source, strings.TrimSpace(version)
-	if source != "" {
-		return source, ref, targets
-	}
+// resolveGitHubSource returns what a flag-free update needs: for each target that has a readable GitHub install
+// manifest, its source and ref. Without --source, every target keeps its own source and its own pin. --version
+// replaces the pin of all of them. A target that was installed from a local repository is skipped with a warning
+// when other targets came from GitHub, because one update cannot move it to a GitHub source. When no manifest
+// records a source, this is a local update: it returns all targets with an empty source.
+func resolveGitHubSource(version string, targets []common.AgentTarget) (groups []pinGroup) {
+	requested := strings.TrimSpace(version)
 	manifests := make([]*agentcommon.InstallInfoManifest, len(targets))
 	unreadable := make([]error, len(targets))
-	chosen := -1
+	anyGitHub := false
 	for index, target := range targets {
 		manifest, err := agentcommon.ReadInstallInfoManifest(target.DestinationDir, common.SkillInfoManifestFile)
 		if err != nil {
@@ -262,18 +292,20 @@ func resolveGitHubSource(flags common.SourceFlags, version string, targets []com
 			continue
 		}
 		manifests[index] = manifest
-		if chosen < 0 && manifest != nil && manifest.Source != "" {
-			chosen = index
+		if manifest != nil && manifest.Source != "" {
+			anyGitHub = true
 		}
 	}
-	if chosen < 0 {
-		// No GitHub source is known: this is a local update. It works as before, and an unreadable
-		// manifest does not stop it (the local flow reads the version from SKILL.md).
-		return "", ref, targets
-	}
-	source = manifests[chosen].Source
-	if ref == "" {
-		ref = manifests[chosen].RequestedRef
+	if !anyGitHub {
+		// A local update works as before, and an unreadable manifest does not stop it (the local flow
+		// reads the version from SKILL.md). The command cannot tell a local install from a GitHub install
+		// when the manifest cannot be read, so it says so before it can replace the folder.
+		for index, target := range targets {
+			if unreadable[index] != nil {
+				log.Warn(fmt.Sprintf("The install manifest of %s cannot be read (%s). It is treated as a local install. If it was installed from GitHub, use --source.", target.DestinationDir, unreadable[index].Error()))
+			}
+		}
+		return []pinGroup{{ref: requested, targets: targets}}
 	}
 	for index, target := range targets {
 		if unreadable[index] != nil {
@@ -281,13 +313,28 @@ func resolveGitHubSource(flags common.SourceFlags, version string, targets []com
 			continue
 		}
 		manifest := manifests[index]
-		if manifest != nil && strings.EqualFold(manifest.Source, source) {
-			matching = append(matching, target)
+		if manifest == nil || manifest.Source == "" {
+			log.Warn(fmt.Sprintf("Skipping %s: it was installed from a local repository. Update it with --source.", target.DestinationDir))
 			continue
 		}
-		log.Warn(fmt.Sprintf("Skipping %s: it was installed from another source than %s. Update it with --source.", target.DestinationDir, source))
+		ref := requested
+		if ref == "" {
+			ref = manifest.RequestedRef
+		}
+		groups = addToGroup(groups, manifest.Source, ref, target)
 	}
-	return source, ref, matching
+	return groups
+}
+
+// addToGroup adds the target to the group of the same source and ref, and creates the group when needed.
+func addToGroup(groups []pinGroup, source, ref string, target common.AgentTarget) []pinGroup {
+	for index := range groups {
+		if strings.EqualFold(groups[index].source, source) && groups[index].ref == ref {
+			groups[index].targets = append(groups[index].targets, target)
+			return groups
+		}
+	}
+	return append(groups, pinGroup{source: source, ref: ref, targets: []common.AgentTarget{target}})
 }
 
 // pinOf returns the ref that the install in this target recorded when it came from the same source. It returns
@@ -300,35 +347,52 @@ func pinOf(target common.AgentTarget, source string) string {
 	return manifest.RequestedRef
 }
 
+// recordedPinIs reports whether the install in this target came from the same source with exactly this pin.
+func recordedPinIs(target common.AgentTarget, source, ref string) bool {
+	manifest, err := agentcommon.ReadInstallInfoManifest(target.DestinationDir, common.SkillInfoManifestFile)
+	return err == nil && manifest != nil && strings.EqualFold(manifest.Source, source) && manifest.RequestedRef == ref
+}
+
 // reportMovedRef tells the user that a tag or a branch now points to another commit than the installed one.
 // A commit pin cannot move. The update then continues and installs the new commit.
-func reportMovedRef(checks []preUpdate, ref, newCommit string) {
+func reportMovedRef(checks []preUpdate, source, ref, newCommit string) {
 	if common.IsFullCommit(ref) {
 		return
 	}
-	name := "The default branch"
+	name := fmt.Sprintf("The default branch of %s", source)
 	if ref != "" {
-		name = fmt.Sprintf("The ref '%s'", ref)
+		name = fmt.Sprintf("The ref '%s' of %s", ref, source)
 	}
 	for _, check := range checks {
 		if check.failureReason != "" || !common.IsFullCommit(check.installedVersion) || check.installedVersion == newCommit {
 			continue
 		}
-		log.Info(fmt.Sprintf("%s moved from commit %s to commit %s at %s. Installing the new commit.",
+		// A changed pin (--version, or --source from another source) is not a moved ref.
+		if !recordedPinIs(check.agentTarget, source, ref) {
+			continue
+		}
+		log.Info(fmt.Sprintf("%s moved from commit %s to commit %s (installed at %s). Installing the new commit.",
 			name, common.ShortCommit(check.installedVersion), common.ShortCommit(newCommit), check.agentTarget.DestinationDir))
 	}
 }
 
-// planGroups finds the GitHub source of the installed copies and groups the targets that update together.
-func planGroups(slug string, sourceFlags common.SourceFlags, requestedVersion string, targets []common.AgentTarget) (string, []pinGroup, error) {
-	ghSource, ghRef, matching := resolveGitHubSource(sourceFlags, requestedVersion, targets)
-	if len(matching) == 0 {
-		return "", nil, fmt.Errorf("no installed copy of skill '%s' matches the source and ref of this update", slug)
+// planGroups groups the installed copies that update together: one group for each GitHub source and ref (one
+// download each), or one group for a local update. With --source, all targets use that source, and each keeps
+// its own pin unless --version is given. Without it, each target keeps its own source and pin.
+func planGroups(slug string, sourceFlags common.SourceFlags, requestedVersion string, targets []common.AgentTarget) ([]pinGroup, error) {
+	var groups []pinGroup
+	switch {
+	case sourceFlags.Source != "" && strings.TrimSpace(requestedVersion) == "":
+		groups = groupByPin(sourceFlags.Source, targets)
+	case sourceFlags.Source != "":
+		groups = []pinGroup{{source: sourceFlags.Source, ref: strings.TrimSpace(requestedVersion), targets: targets}}
+	default:
+		groups = resolveGitHubSource(requestedVersion, targets)
 	}
-	if ghSource != "" && strings.TrimSpace(requestedVersion) == "" {
-		return ghSource, groupByPin(ghSource, matching), nil
+	if len(groups) == 0 {
+		return nil, fmt.Errorf("no installed copy of skill '%s' matches the source and ref of this update", slug)
 	}
-	return ghSource, []pinGroup{{ref: ghRef, targets: matching}}, nil
+	return groups, nil
 }
 
 // runGroups updates every group. With one group, its error is returned. With several groups, a failed
@@ -439,17 +503,24 @@ func summaryRowFor(agentTarget common.AgentTarget, status, detail string) agentc
 	}
 }
 
-func logDryRun(slug, targetDisplay string, checks []preUpdate) {
+func logDryRun(slug, targetDisplay string, checks []preUpdate, fromGitHub bool) {
+	// A local version gets the "v" prefix. A GitHub tag, label or commit is printed as the server sent it.
+	shown := func(version string) string {
+		if fromGitHub {
+			return version
+		}
+		return agentcommon.WithVersionPrefix(version)
+	}
 	for _, preUpdateCheck := range checks {
 		switch {
 		case preUpdateCheck.failureReason != "":
 			log.Info(fmt.Sprintf("[dry-run] Would skip %s at %s: %s", slug, preUpdateCheck.agentTarget.DestinationDir, preUpdateCheck.failureReason))
 		case preUpdateCheck.alreadyAtTargetVersion:
-			log.Info(fmt.Sprintf("[dry-run] Skill '%s' already at %s at %s", slug, agentcommon.WithVersionPrefix(targetDisplay), preUpdateCheck.agentTarget.DestinationDir))
+			log.Info(fmt.Sprintf("[dry-run] Skill '%s' already at %s at %s", slug, shown(targetDisplay), preUpdateCheck.agentTarget.DestinationDir))
 		case preUpdateCheck.installedVersion == "":
-			log.Info(fmt.Sprintf("[dry-run] Would install skill '%s' %s to %s", slug, agentcommon.WithVersionPrefix(targetDisplay), preUpdateCheck.agentTarget.DestinationDir))
+			log.Info(fmt.Sprintf("[dry-run] Would install skill '%s' %s to %s", slug, shown(targetDisplay), preUpdateCheck.agentTarget.DestinationDir))
 		default:
-			log.Info(fmt.Sprintf("[dry-run] Would update skill '%s' from %s -> %s at %s", slug, agentcommon.WithVersionPrefix(common.ShortCommit(preUpdateCheck.installedVersion)), agentcommon.WithVersionPrefix(targetDisplay), preUpdateCheck.agentTarget.DestinationDir))
+			log.Info(fmt.Sprintf("[dry-run] Would update skill '%s' from %s -> %s at %s", slug, shown(common.ShortCommit(preUpdateCheck.installedVersion)), shown(targetDisplay), preUpdateCheck.agentTarget.DestinationDir))
 		}
 	}
 }

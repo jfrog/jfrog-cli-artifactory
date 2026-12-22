@@ -24,6 +24,8 @@ type SearchCommand struct {
 	propSearch    bool
 	limit         int
 	offset        int
+	// pagingFlagGiven is true when the user typed --limit or --offset, whatever the value.
+	pagingFlagGiven bool
 }
 
 func (sc *SearchCommand) SetLimit(limit int) *SearchCommand {
@@ -56,6 +58,13 @@ func (sc *SearchCommand) SetFormat(format string) *SearchCommand {
 	return sc
 }
 
+// SetPagingFlagGiven records that --limit or --offset was given, even with its default value (for example
+// --offset 0). A property search cannot page, so it rejects both flags.
+func (sc *SearchCommand) SetPagingFlagGiven(given bool) *SearchCommand {
+	sc.pagingFlagGiven = given
+	return sc
+}
+
 func (sc *SearchCommand) SetPropSearch(prop bool) *SearchCommand {
 	sc.propSearch = prop
 	return sc
@@ -63,7 +72,7 @@ func (sc *SearchCommand) SetPropSearch(prop bool) *SearchCommand {
 
 func (sc *SearchCommand) Run() error {
 	if sc.propSearch {
-		if sc.limit > 0 || sc.offset > 0 {
+		if sc.limit > 0 || sc.offset > 0 || sc.pagingFlagGiven {
 			return fmt.Errorf("--limit and --offset cannot be used with --prop: a property search lists all matches")
 		}
 		return sc.runPropSearch()
@@ -188,7 +197,8 @@ func RunSearch(c *components.Context) error {
 		SetFormat(format).
 		SetPropSearch(c.GetBoolFlagValue("prop")).
 		SetLimit(limit).
-		SetOffset(offset)
+		SetOffset(offset).
+		SetPagingFlagGiven(strings.TrimSpace(c.GetStringFlagValue("limit")) != "" || strings.TrimSpace(c.GetStringFlagValue("offset")) != "")
 
 	return cmd.Run()
 }

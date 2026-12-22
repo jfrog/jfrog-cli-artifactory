@@ -51,6 +51,8 @@ type SummaryRow struct {
 	Path   string `json:"path" col-name:"Path"`
 	Status string `json:"status" col-name:"Status"`
 	Detail string `json:"detail" col-name:"Detail"`
+	// Commit is the full commit that this target got (GitHub skills). It is for scripts: JSON only, no table column.
+	Commit string `json:"commit,omitempty"`
 }
 
 type summaryJSON struct {
@@ -141,12 +143,13 @@ func PrintUpdateAllSummary(entityLabel string, results []UpdateAllSummaryRow, fo
 // PrintInstallSummary renders a table or JSON summary of an install/update run.
 // entityLabel is used in the table heading (e.g. "Skill" or "Plugin").
 func PrintInstallSummary(entityLabel, slug, version string, results []SummaryRow, format string) error {
-	return PrintInstallSummaryWithCommit(entityLabel, slug, version, "", results, format)
+	return PrintInstallSummaryWithCommit(entityLabel, slug, version, "", false, results, format)
 }
 
-// PrintInstallSummaryWithCommit is PrintInstallSummary for a GitHub skill. version is the label or the tag.
-// commit is the full commit. JSON has it in the commit field for scripts. The table does not print it.
-func PrintInstallSummaryWithCommit(entityLabel, slug, version, commit string, results []SummaryRow, format string) error {
+// PrintInstallSummaryWithCommit is PrintInstallSummary for a GitHub skill when fromGitHub is true. version is the
+// label or the tag. commit is the full commit, or empty when the run installed several commits (each row of the
+// JSON then has its own commit). JSON has it in the commit field for scripts. The table does not print it.
+func PrintInstallSummaryWithCommit(entityLabel, slug, version, commit string, fromGitHub bool, results []SummaryRow, format string) error {
 	if len(results) == 0 {
 		return nil
 	}
@@ -159,10 +162,10 @@ func PrintInstallSummaryWithCommit(entityLabel, slug, version, commit string, re
 		fmt.Println(string(data))
 		return nil
 	}
-	// A GitHub skill (commit set) shows its label as the server sent it. Adding "v" would change a label such as
+	// A GitHub skill shows its label as the server sent it. Adding "v" would change a label such as
 	// 0.0.0-<time>-<sha12>, which a user can pass back to --version.
 	shown := version
-	if commit == "" {
+	if !fromGitHub {
 		shown = WithVersionPrefix(version)
 	}
 	log.Info(entityLabel + " installation summary for '" + slug + "' " + shown + ":")

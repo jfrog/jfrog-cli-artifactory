@@ -1,8 +1,11 @@
 package install
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -231,7 +234,7 @@ func (ic *InstallCommand) Run() error {
 	results := ic.CopyExtractedToTargets(unzipDir, installTargets)
 
 	if !ic.suppressSummary {
-		if err := agentcommon.PrintInstallSummaryWithCommit("Skill", ic.slug, ic.displayVersion(), ic.fullCommit(), results, ic.format); err != nil {
+		if err := agentcommon.PrintInstallSummaryWithCommit("Skill", ic.slug, ic.displayVersion(), ic.fullCommit(), ic.IsGitHub(), results, ic.format); err != nil {
 			return err
 		}
 	}
@@ -266,7 +269,7 @@ func (ic *InstallCommand) FetchAndExtractTo(tmpDir string) (unzipDir string, err
 		return "", fmt.Errorf("unzip failed: %w", err)
 	}
 
-	if err := ic.handleEvidenceVerification(); err != nil {
+	if err := ic.handleEvidenceVerification(zipSHA256(zipPath)); err != nil {
 		return "", err
 	}
 	return unzipDir, nil
@@ -427,12 +430,16 @@ func (ic *InstallCommand) tryVersionAsGitHubRef() (bool, error) {
 	// Never replace a requested local version with a GitHub skill without the user's say. A terminal asks.
 	// A command that cannot ask fails, unless --allow-github-install or JFROG_SKILLS_ALLOW_GITHUB_INSTALL allows it.
 	allowed := ic.githubInstallAllowed()
-	if ic.cannotAsk() && !allowed {
-		return false, fmt.Errorf("skill '%s' has no local versions in repository '%s'. To use --version as a GitHub tag or commit, %s", ic.slug, ic.repoKey, githubInstallHint())
+	// Look for known GitHub sources first. A skill without any source gets the plain "not found" error, not the opt-in hint.
+	sources, err := ic.knownSources()
+	if err != nil {
+		return false, err
 	}
-	sources := ic.knownSources()
 	if len(sources) == 0 {
 		return false, nil
+	}
+	if ic.cannotAsk() && !allowed {
+		return false, fmt.Errorf("skill '%s' has no local versions in repository '%s'. To use --version as a GitHub tag or commit, %s", ic.slug, ic.repoKey, githubInstallHint())
 	}
 	if allowed {
 		log.Warn(fmt.Sprintf("Skill '%s' has no local version '%s'. Using it as a tag or commit of GitHub source(s) %s without asking, because %s.", ic.slug, ic.version, strings.Join(sources, ", "), githubInstallReason()))
@@ -449,15 +456,18 @@ func (ic *InstallCommand) tryVersionAsGitHubRef() (bool, error) {
 	return true, ic.prepareGitHubRef()
 }
 
-// knownSources returns the GitHub sources that the repository knows for the skill. A failed search gives
-// no sources: the caller then falls back to the local flow or asks for --source.
-func (ic *InstallCommand) knownSources() []string {
+// knownSources returns the GitHub sources of the skill that the repository already downloaded. A failed search gives
+// no sources (the normal not-found path). A search that stopped at its page limit is an error: the list is partial.
+func (ic *InstallCommand) knownSources() ([]string, error) {
 	sources, err := common.DiscoverSources(ic.serverDetails, ic.repoKey, ic.slug)
 	if err != nil {
+		if errors.Is(err, common.ErrSourceListIncomplete) {
+			return nil, err
+		}
 		log.Debug("Search for GitHub sources failed: " + err.Error())
-		return nil
+		return nil, nil
 	}
-	return sources
+	return sources, nil
 }
 
 // resolveWithoutFlags handles install with neither --source nor --version: a local skill when the
@@ -470,7 +480,10 @@ func (ic *InstallCommand) resolveWithoutFlags() error {
 	if !noLocalSkill(versions, listErr) {
 		return fmt.Errorf("failed to list versions: %w", listErr)
 	}
-	sources := ic.knownSources()
+	sources, err := ic.knownSources()
+	if err != nil {
+		return err
+	}
 	if len(sources) == 0 {
 		if listErr != nil {
 			return fmt.Errorf("failed to list versions: %w. If it is a GitHub skill, pass --source owner/repo", listErr)
@@ -602,14 +615,14 @@ func (ic *InstallCommand) chooseSource(sources []string) (string, error) {
 		fmt.Sprintf("Select the GitHub source of skill '%s':", ic.slug), "Not in the list of known sources.", options), nil
 }
 
-func (ic *InstallCommand) handleEvidenceVerification() error {
-	err := ic.verifyEvidence()
+func (ic *InstallCommand) handleEvidenceVerification(zipSHA256 string) error {
+	err := ic.verifyEvidence(zipSHA256)
 	if err == nil {
 		return nil
 	}
 	if ic.quiet || agentcommon.IsNonInteractive() {
 		if agentcommon.ShouldFailOnMissingEvidenceForSkills() {
-			return fmt.Errorf("evidence verification failed for skill '%s': %s. %s", ic.slug, err.Error(), agentcommon.DisableQuietFailureEvidenceHintForSkills())
+			return fmt.Errorf("evidence verification failed for skill '%s': %s.\n%s", ic.slug, err.Error(), agentcommon.DisableQuietFailureEvidenceHintForSkills())
 		}
 		log.Warn(fmt.Sprintf("Evidence verification failed for skill '%s': %s. Proceeding with installation.", ic.slug, err.Error()))
 		return nil
@@ -686,9 +699,12 @@ func (ic *InstallCommand) diagnoseDownloadForbidden(originalErr error) error {
 	return fmt.Errorf("download failed: %w", originalErr)
 }
 
-func (ic *InstallCommand) verifyEvidence() error {
-	// A virtual key does not hold the evidence. Look it up in the member repository that holds the skill.
-	evidenceRepo := common.ResolveHoldingRepo(ic.serverDetails, ic.repoKey, ic.slug, ic.version)
+func (ic *InstallCommand) verifyEvidence(zipSHA256 string) error {
+	// A virtual key does not hold the evidence. Look it up in the member repository that holds the installed zip.
+	evidenceRepo, err := common.ResolveHoldingRepo(ic.serverDetails, ic.repoKey, ic.slug, ic.version, zipSHA256)
+	if err != nil {
+		return err
+	}
 	return agentcommon.VerifyPackageEvidence(ic.serverDetails, evidenceRepo, ic.slug, ic.version)
 }
 
@@ -755,4 +771,18 @@ func RunInstall(c *components.Context) error {
 		SetFormat(format).
 		SetQuiet(quiet).
 		Run()
+}
+
+// zipSHA256 returns the SHA-256 of the downloaded zip, or "" when it cannot be read.
+func zipSHA256(zipPath string) string {
+	file, err := os.Open(zipPath)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = file.Close() }()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(hash.Sum(nil))
 }

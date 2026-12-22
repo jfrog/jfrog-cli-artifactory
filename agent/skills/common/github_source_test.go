@@ -319,6 +319,21 @@ func TestLookupsFollowSearchPages(t *testing.T) {
 	assert.Equal(t, []string{"", "100", "200"}, offsets) // the first page sends no offset
 }
 
+// A search that stops at the page limit gives only part of the sources. The CLI never picks a source from it.
+func TestDiscoverSourcesFailsWhenTheListIsIncomplete(t *testing.T) {
+	sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var items []string
+		for i := 0; i < 100; i++ {
+			items = append(items, fmt.Sprintf(`{"name":"fd","source":"a/b%d"}`, i))
+		}
+		_, _ = w.Write([]byte(`{"results":[` + strings.Join(items, ",") + `]}`))
+	})
+	sources, err := DiscoverSources(sd, "skills", "fd")
+	require.ErrorIs(t, err, ErrSourceListIncomplete)
+	assert.Contains(t, err.Error(), "--source owner/repo")
+	assert.Empty(t, sources)
+}
+
 func TestListSkillEntriesReadsCommitFromTopLevelOrLatestVersion(t *testing.T) {
 	sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"items":[{"slug":"top","source":"a/b","commit":"` + testCommit + `","latestVersion":{"version":"v1"}},{"slug":"nested","source":"c/d","latestVersion":{"version":"v2","commit":"` + testCommit + `"}},{"slug":"local","latestVersion":{"version":"1.0.0"}}]}`))

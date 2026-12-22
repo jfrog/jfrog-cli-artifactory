@@ -32,9 +32,9 @@ func TestDeleteCommand_DryRun(t *testing.T) {
 // The delete goes to the repository that was given, whatever its class. The answer of the server is the result.
 func TestDeleteCommand_SendsToTheGivenRepository(t *testing.T) {
 	for _, repoKey := range []string{"skills-virtual", "skills-github"} {
-		var gotMethod, gotPath string
+		var requests []string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gotMethod, gotPath = r.Method, r.URL.Path
+			requests = append(requests, r.Method+" "+r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}))
 
@@ -45,7 +45,6 @@ func TestDeleteCommand_SendsToTheGivenRepository(t *testing.T) {
 
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "HTTP 404")
-		assert.Equal(t, http.MethodDelete, gotMethod)
-		assert.Equal(t, "/artifactory/"+repoKey+"/complain/1.0.0/", gotPath, "no repository lookup, no other request")
+		assert.Equal(t, []string{http.MethodDelete + " /artifactory/" + repoKey + "/complain/1.0.0/"}, requests, "no repository lookup, no other request")
 	}
 }

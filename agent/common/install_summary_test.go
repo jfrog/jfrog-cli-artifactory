@@ -1,11 +1,13 @@
 package common
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"os"
 	"testing"
 
+	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -129,7 +131,7 @@ func TestPrintUpdateAllSummary_JSONRoundTrip_MixedStatuses(t *testing.T) {
 func TestWithVersionPrefix(t *testing.T) {
 	assert.Equal(t, "v1.0.0", WithVersionPrefix("1.0.0"))
 	assert.Equal(t, "v1.0.0", WithVersionPrefix("v1.0.0"))
-	assert.Equal(t, "v0.0.0-20261204153020-3f2a9c1e4b7d", WithVersionPrefix("0.0.0-20261204153020-3f2a9c1e4b7d"))
+	assert.Equal(t, "v0.0.0-20261204153020-3f2a9c1e4b7d", WithVersionPrefix("0.0.0-20261204153020-3f2a9c1e4b7d"), "a local version gets the prefix; GitHub callers do not use this function")
 	assert.Equal(t, "main", WithVersionPrefix("main"), "a branch name gets no prefix")
 	assert.Equal(t, "release-1", WithVersionPrefix("release-1"))
 	assert.Equal(t, "0123456789ab", WithVersionPrefix("0123456789ab"), "a short commit gets no prefix")
@@ -160,7 +162,7 @@ func TestPrintInstallSummaryWithCommit_JSON(t *testing.T) {
 	rows := []SummaryRow{{Agent: "cursor", Scope: "project", Path: "/p", Status: SummaryStatusOK, Detail: SummaryDetailOKInstall}}
 
 	out := captureStdout(t, func() {
-		require.NoError(t, PrintInstallSummaryWithCommit("Skill", "s", label, commit, rows, "json"))
+		require.NoError(t, PrintInstallSummaryWithCommit("Skill", "s", label, commit, true, rows, "json"))
 	})
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &payload))
@@ -174,4 +176,40 @@ func TestPrintInstallSummaryWithCommit_JSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &payload))
 	assert.Equal(t, "1.0.0", payload["version"])
 	assert.NotContains(t, payload, "commit", "a local skill has no commit")
+}
+
+// With several commits, the JSON has no top-level commit, and each row has its own. The table never shows a commit,
+// and a GitHub label that starts with a digit keeps its form (no added "v").
+func TestPrintInstallSummaryWithCommitSeveralCommits(t *testing.T) {
+	label := "0.0.0-20261204153020-3f2a9c1e4b7d"
+	rows := []SummaryRow{
+		{Agent: "cursor", Scope: "project", Path: "/p/a", Status: SummaryStatusOK, Commit: "1111111111111111111111111111111111111111"},
+		{Agent: "claude-code", Scope: "project", Path: "/p/b", Status: SummaryStatusOK, Commit: "2222222222222222222222222222222222222222"},
+	}
+	out := captureStdout(t, func() {
+		require.NoError(t, PrintInstallSummaryWithCommit("Skill", "s", label+", v1.0.0", "", true, rows, "json"))
+	})
+	var got map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	assert.NotContains(t, got, "commit", "no single commit when the commits differ")
+	results, ok := got["results"].([]any)
+	require.True(t, ok, "results is a list")
+	require.Len(t, results, 2)
+	for i, row := range rows {
+		result, ok := results[i].(map[string]any)
+		require.True(t, ok, "each result is an object")
+		assert.Equal(t, row.Commit, result["commit"])
+	}
+
+	logged := &bytes.Buffer{}
+	previous := log.GetLogger()
+	log.SetLogger(log.NewLogger(log.INFO, logged))
+	t.Cleanup(func() { log.SetLogger(previous) })
+	table := captureStdout(t, func() {
+		require.NoError(t, PrintInstallSummaryWithCommit("Skill", "s", label, "", true, rows, "table"))
+	})
+	assert.NotContains(t, table, "1111111111", "the table never shows a commit")
+	assert.NotContains(t, logged.String(), "1111111111", "the table never shows a commit")
+	assert.Contains(t, logged.String(), "'s' "+label+":", "the table heading keeps the label as it is, without a v")
+	assert.NotContains(t, logged.String(), "v"+label)
 }

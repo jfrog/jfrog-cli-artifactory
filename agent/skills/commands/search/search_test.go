@@ -26,14 +26,16 @@ func TestRunRejectsPagingWithProp(t *testing.T) {
 		name   string
 		limit  int
 		offset int
+		given  bool // the flag was typed with its default value, for example --offset 0
 	}{
+		{name: "offset zero", given: true},
 		{name: "limit", limit: 1},
 		{name: "offset", offset: 1},
 		{name: "limit and offset", limit: 1, offset: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sc := (&SearchCommand{query: "q"}).SetPropSearch(true).SetLimit(tt.limit).SetOffset(tt.offset)
+			sc := (&SearchCommand{query: "q"}).SetPropSearch(true).SetLimit(tt.limit).SetOffset(tt.offset).SetPagingFlagGiven(tt.given)
 			err := sc.Run()
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "cannot be used with --prop")
@@ -57,5 +59,25 @@ func TestParseLimitOffsetRejectsLimitOutsideRange(t *testing.T) {
 		limit, _, err := parseLimitOffset(flags(value))
 		require.NoError(t, err, value)
 		require.NotZero(t, limit)
+	}
+}
+
+// RunSearch reads the flags itself: --offset 0 is a typed flag, so --prop rejects it before any network call.
+func TestRunSearchRejectsTypedZeroOffsetWithProp(t *testing.T) {
+	for _, flag := range []string{"offset", "limit"} {
+		t.Run(flag, func(t *testing.T) {
+			c := &components.Context{Arguments: []string{"q"}}
+			c.AddStringFlag("url", "http://127.0.0.1:1/")
+			c.AddStringFlag("access-token", "t")
+			c.AddBoolFlag("prop", true)
+			value := "0"
+			if flag == "limit" {
+				value = "20"
+			}
+			c.AddStringFlag(flag, value)
+			err := RunSearch(c)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "cannot be used with --prop")
+		})
 	}
 }

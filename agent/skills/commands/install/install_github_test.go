@@ -291,6 +291,8 @@ func TestInstallGitHub_QuietOptIn(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// A case without an env entry must not inherit the opt-in from the process.
+			t.Setenv("JFROG_SKILLS_ALLOW_GITHUB_INSTALL", "")
 			for key, value := range tt.env {
 				t.Setenv(key, value)
 			}

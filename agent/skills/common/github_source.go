@@ -16,7 +16,6 @@ import (
 	"github.com/jfrog/jfrog-cli-core/v2/plugins/components"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-client-go/artifactory/services"
-	"github.com/jfrog/jfrog-client-go/utils/log"
 )
 
 // SkillVersionHeader carries the 40-character commit a GitHub skill zip was cut from.
@@ -222,6 +221,10 @@ func collectEntries(fetch func(limit, offset int) ([]SkillEntry, int, error)) (a
 	return all, false, nil
 }
 
+// ErrSourceListIncomplete means that the search for GitHub sources stopped at its page limit. The CLI never picks a
+// source from a partial list.
+var ErrSourceListIncomplete = errors.New("the list of GitHub sources is incomplete")
+
 // DiscoverSources returns the distinct GitHub sources of already downloaded skills named slug.
 func DiscoverSources(serverDetails *config.ServerDetails, repoKey, slug string) ([]string, error) {
 	entries, complete, err := searchAllEntries(serverDetails, repoKey, slug)
@@ -229,7 +232,8 @@ func DiscoverSources(serverDetails *config.ServerDetails, repoKey, slug string) 
 		return nil, err
 	}
 	if !complete {
-		log.Warn(fmt.Sprintf("Search for '%s' has more than %d matches. Only the first %d were checked.", slug, lookupMaxPages*lookupPageSize, lookupMaxPages*lookupPageSize))
+		// A partial list could show one source when there are more. Do not guess: ask for --source.
+		return nil, fmt.Errorf("%w: search for '%s' has more than %d matches, so its GitHub sources cannot be listed completely. Pass --source owner/repo", ErrSourceListIncomplete, slug, lookupMaxPages*lookupPageSize)
 	}
 	seen := map[string]bool{}
 	var sources []string
