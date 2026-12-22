@@ -100,7 +100,12 @@ func RunUpdate(c *components.Context) error {
 		return err
 	}
 
-	if err := agentcommon.PrintInstallSummaryWithCommit("Skill", slug, summaryVersion(displays, format), strings.Join(commits, ", "), results, format); err != nil {
+	shownVersion := summaryVersion(displays, format)
+	if len(commits) > 0 {
+		// A GitHub skill shows its label as the server sent it, without a "v" prefix.
+		shownVersion = strings.Join(displays, ", ")
+	}
+	if err := agentcommon.PrintInstallSummaryWithCommit("Skill", slug, shownVersion, strings.Join(commits, ", "), results, format); err != nil {
 		return err
 	}
 	if dryRun {
@@ -248,13 +253,12 @@ func resolveGitHubSource(flags common.SourceFlags, version string, targets []com
 		return source, ref, targets
 	}
 	manifests := make([]*agentcommon.InstallInfoManifest, len(targets))
-	unreadable := make([]bool, len(targets))
+	unreadable := make([]error, len(targets))
 	chosen := -1
 	for index, target := range targets {
 		manifest, err := agentcommon.ReadInstallInfoManifest(target.DestinationDir, common.SkillInfoManifestFile)
 		if err != nil {
-			log.Warn(fmt.Sprintf("Skipping %s: its install manifest cannot be read (%s). Install it again, or update it with --source.", target.DestinationDir, err.Error()))
-			unreadable[index] = true
+			unreadable[index] = err
 			continue
 		}
 		manifests[index] = manifest
@@ -263,14 +267,17 @@ func resolveGitHubSource(flags common.SourceFlags, version string, targets []com
 		}
 	}
 	if chosen < 0 {
-		return "", ref, readableTargets(targets, unreadable)
+		// No GitHub source is known: this is a local update. It works as before, and an unreadable
+		// manifest does not stop it (the local flow reads the version from SKILL.md).
+		return "", ref, targets
 	}
 	source = manifests[chosen].Source
 	if ref == "" {
 		ref = manifests[chosen].RequestedRef
 	}
 	for index, target := range targets {
-		if unreadable[index] {
+		if unreadable[index] != nil {
+			log.Warn(fmt.Sprintf("Skipping %s: its install manifest cannot be read (%s). Install it again, or update it with --source.", target.DestinationDir, unreadable[index].Error()))
 			continue
 		}
 		manifest := manifests[index]
@@ -291,16 +298,6 @@ func pinOf(target common.AgentTarget, source string) string {
 		return ""
 	}
 	return manifest.RequestedRef
-}
-
-func readableTargets(targets []common.AgentTarget, unreadable []bool) []common.AgentTarget {
-	readable := make([]common.AgentTarget, 0, len(targets))
-	for index, target := range targets {
-		if !unreadable[index] {
-			readable = append(readable, target)
-		}
-	}
-	return readable
 }
 
 // reportMovedRef tells the user that a tag or a branch now points to another commit than the installed one.

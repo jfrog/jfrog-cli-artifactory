@@ -51,9 +51,6 @@ func (r GitHubSkillRequest) Validate() error {
 	if r.Tag != "" && r.Commit != "" {
 		return fmt.Errorf("a tag and a commit cannot both be set")
 	}
-	if IsVersionLabel(r.Tag) {
-		return fmt.Errorf("%q is a version label, not a tag or a commit, and the server cannot resolve it. Use a tag or the full 40-character commit (shown as the commit by list, search and install)", r.Tag)
-	}
 	if r.Commit != "" && !commitPattern.MatchString(r.Commit) {
 		return fmt.Errorf("invalid commit %q: use the full 40-character commit id", r.Commit)
 	}
@@ -119,6 +116,9 @@ func DownloadSkillFromSource(serverDetails *config.ServerDetails, repoKey string
 	}
 	if !commitPattern.MatchString(download.Commit) {
 		return nil, fmt.Errorf("the server did not return a valid %s header for skill '%s'", SkillVersionHeader, req.Skill)
+	}
+	if req.Commit != "" && !strings.EqualFold(download.Commit, req.Commit) {
+		return nil, fmt.Errorf("the server returned commit %s for skill '%s', but commit %s was requested", strings.ToLower(download.Commit), req.Skill, strings.ToLower(req.Commit))
 	}
 	zipPath := filepath.Join(tmpDir, fmt.Sprintf("%s-%s.zip", req.Skill, download.Commit))
 	if err := os.WriteFile(zipPath, download.Content, 0o600); err != nil {
@@ -205,15 +205,17 @@ func searchAllEntries(serverDetails *config.ServerDetails, repoKey, query string
 	})
 }
 
-// collectEntries reads pages with fetch until it has all matches or reaches lookupMaxPages.
+// collectEntries reads pages with fetch until it has all matches or reaches lookupMaxPages. It does not trust
+// the total of a page: a server can send no total. It keeps reading while a page is full, and stops at a page that
+// is shorter than the page size (an empty page included).
 func collectEntries(fetch func(limit, offset int) ([]SkillEntry, int, error)) (all []SkillEntry, complete bool, err error) {
 	for page := 0; page < lookupMaxPages; page++ {
-		entries, total, err := fetch(lookupPageSize, len(all))
+		entries, _, err := fetch(lookupPageSize, len(all))
 		if err != nil {
 			return nil, false, err
 		}
 		all = append(all, entries...)
-		if len(entries) == 0 || len(all) >= total {
+		if len(entries) < lookupPageSize {
 			return all, true, nil
 		}
 	}
@@ -302,7 +304,7 @@ func ShortCommit(version string) string {
 }
 
 // SplitRef turns the value of --version for a GitHub skill into a ref: a full 40-character commit
-// is a commit, any other value is a tag.
+// is a commit, any other value is sent as the tag parameter. The server accepts a Git tag or a version label there.
 func SplitRef(ref string) (tag, commit string) {
 	ref = strings.TrimSpace(ref)
 	if commitPattern.MatchString(ref) {
@@ -311,23 +313,13 @@ func SplitRef(ref string) (tag, commit string) {
 	return ref, ""
 }
 
-// pseudoVersionPattern matches the label that the server shows for a commit without a tag:
-// 0.0.0-<time>-<12 characters of the commit>.
-var pseudoVersionPattern = regexp.MustCompile(`^0\.0\.0-\d{14}-[0-9a-f]{12}$`)
-
-// IsVersionLabel reports whether value is a 0.0.0-<time>-<sha12> label. The server does not accept it
-// as a tag or a commit, and the CLI cannot map an older label back to a commit.
-func IsVersionLabel(value string) bool {
-	return pseudoVersionPattern.MatchString(strings.TrimSpace(value))
-}
-
 // SourceFlags holds --source.
 type SourceFlags struct {
 	Source string
 }
 
 // ReadSourceFlags reads and validates the GitHub flag of install, add and update.
-// For a GitHub skill, --version is a tag or a full commit.
+// For a GitHub skill, --version is a tag, a version label or a full commit.
 func ReadSourceFlags(c *components.Context) (SourceFlags, error) {
 	flags := SourceFlags{Source: strings.TrimSpace(c.GetStringFlagValue("source"))}
 	if flags.Source != "" && !sourcePattern.MatchString(flags.Source) {

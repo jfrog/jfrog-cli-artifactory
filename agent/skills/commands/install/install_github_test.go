@@ -165,20 +165,21 @@ func TestInstallGitHub_HarnessCursor_FullCommit(t *testing.T) {
 	assert.Equal(t, commitA, m.RequestedRef)
 }
 
-// The server accepts a tag or a full commit only, and the CLI cannot map an older label back to a commit.
-// A 0.0.0-<time>-<sha12> label is rejected before any search or download call.
-func TestInstallGitHub_VersionLabelIsRejectedBeforeAnyCall(t *testing.T) {
-	fake := &fakeSkillsServer{downloadCommit: commitA, searchResults: []map[string]any{
-		{"name": "find-skills", "version": labelA, "commit": commitA, "source": "vercel-labs/skills"},
-	}}
+// A 0.0.0-<time>-<sha12> label goes to the server in the tag parameter. The CLI does not search or resolve it.
+func TestInstallGitHub_VersionLabelIsSentAsTag(t *testing.T) {
+	fake := &fakeSkillsServer{downloadCommit: commitA, downloadLabel: labelA}
+	project := t.TempDir()
 	ic := NewInstallCommand().SetServerDetails(fake.start(t)).SetRepoKey("skills").SetSlug("find-skills").
-		SetSource("vercel-labs/skills").SetVersion(labelA).SetInstallPath(t.TempDir()).SetQuiet(true)
-	err := ic.Run()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "version label")
-	assert.Contains(t, err.Error(), "full 40-character commit")
-	assert.Zero(t, fake.calls("/api/v1/download"))
+		SetSource("vercel-labs/skills").SetVersion(labelA).SetAgents([]common.AgentSpec{cursorHarness()}).
+		SetProjectDir(project).SetQuiet(true)
+	require.NoError(t, ic.Run())
+	assert.Contains(t, fake.downloadQuery(), "tag="+labelA)
+	assert.NotContains(t, fake.downloadQuery(), "commit=")
 	assert.Zero(t, fake.calls("/api/v1/search"))
+	m := readManifest(t, filepath.Join(project, ".cursor", "skills", "find-skills"))
+	assert.Equal(t, commitA, m.InstalledVersion)
+	assert.Equal(t, labelA, m.InstalledLabel)
+	assert.Equal(t, labelA, m.RequestedRef)
 }
 
 // A short commit is not special: the CLI sends it to the server as a tag, with no search. A tag named like a
@@ -457,13 +458,13 @@ func TestInstallGitHub_Forbidden_NoXrayCall(t *testing.T) {
 	assert.Zero(t, fake.calls("graphql"))
 }
 
-// The server sends no label: the summary falls back to the short commit.
-func TestInstallGitHub_NoLabelFallsBackToShortCommit(t *testing.T) {
+// The server sends no label: the summary falls back to the commit.
+func TestInstallGitHub_NoLabelFallsBackToCommit(t *testing.T) {
 	fake := &fakeSkillsServer{downloadCommit: commitA}
 	ic := NewInstallCommand().SetServerDetails(fake.start(t)).SetRepoKey("skills").SetSlug("find-skills").
 		SetSource("vercel-labs/skills").SetInstallPath(t.TempDir()).SetQuiet(true)
 	require.NoError(t, ic.Run())
-	assert.Equal(t, "aaaaaaaaaaaa", ic.DisplayVersion())
+	assert.Equal(t, commitA, ic.DisplayVersion())
 }
 
 func TestConfirmVersionAsGitHubRef(t *testing.T) {

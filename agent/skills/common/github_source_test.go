@@ -196,6 +196,41 @@ func TestForbiddenCallsNoXray(t *testing.T) {
 	}
 }
 
+// A request for a full commit must get that commit. Another commit in the header is an error, so the manifest never
+// records one commit as the request and another as the install.
+func TestDownloadSkillFromSourceRejectsAnotherCommit(t *testing.T) {
+	other := "fedcba9876543210fedcba9876543210fedcba98"
+	sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(SkillVersionHeader, other)
+		_, _ = w.Write([]byte("zip"))
+	})
+	tmp := t.TempDir()
+	_, err := DownloadSkillFromSource(sd, "skills", GitHubSkillRequest{Source: "o/r", Skill: "s", Commit: testCommit}, tmp)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), other)
+	assert.Contains(t, err.Error(), testCommit)
+	entries, readErr := os.ReadDir(tmp)
+	require.NoError(t, readErr)
+	assert.Empty(t, entries, "no zip is written")
+
+	// The same commit in upper case is the same commit.
+	sdUpper := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(SkillVersionHeader, strings.ToUpper(testCommit))
+		_, _ = w.Write([]byte("zip"))
+	})
+	res, err := DownloadSkillFromSource(sdUpper, "skills", GitHubSkillRequest{Source: "o/r", Skill: "s", Commit: testCommit}, t.TempDir())
+	require.NoError(t, err)
+	assert.Equal(t, testCommit, res.Commit)
+
+	// A tag or no ref can resolve to any commit.
+	sdTag := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(SkillVersionHeader, other)
+		_, _ = w.Write([]byte("zip"))
+	})
+	_, err = DownloadSkillFromSource(sdTag, "skills", GitHubSkillRequest{Source: "o/r", Skill: "s", Tag: "v1"}, t.TempDir())
+	require.NoError(t, err)
+}
+
 func TestDownloadLabelHeader(t *testing.T) {
 	label := "0.0.0-20261204153020-0123456789ab"
 	for _, tc := range []struct{ header, want string }{{label, label}, {"", ""}} {
@@ -213,39 +248,17 @@ func TestDownloadLabelHeader(t *testing.T) {
 	}
 }
 
-// The server accepts a tag or a full commit only. A 0.0.0-<time>-<sha12> label cannot be mapped back to a commit,
-// because search and list return only the newest cached version. The CLI rejects it before any network call.
-func TestIsVersionLabel(t *testing.T) {
-	tests := []struct {
-		value string
-		want  bool
-	}{
-		{"0.0.0-20261204153020-0123456789ab", true},
-		{" 0.0.0-20261204153020-0123456789ab ", true},
-		{"0.0.0-20261204153020-0123456789", false},
-		{"0.0.0-2026120415302-0123456789ab", false},
-		{"1.2.3", false},
-		{"v1.2.0", false},
-		{"deadbeef", false},
-		{testCommit, false},
-		{"", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.value, func(t *testing.T) {
-			assert.Equal(t, tt.want, IsVersionLabel(tt.value))
-		})
-	}
-}
-
-func TestValidateRejectsLabelAndKeepsShortValuesAsTags(t *testing.T) {
+// The server accepts a Git tag or a version label (0.0.0-<time>-<sha12>) in the tag parameter. The CLI sends a
+// label as a tag, with no resolution of its own.
+func TestValidateAcceptsLabelAsTag(t *testing.T) {
 	label := "0.0.0-20261204153020-0123456789ab"
-	err := GitHubSkillRequest{Source: "o/r", Skill: "s", Tag: label}.Validate()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "version label")
-	assert.Contains(t, err.Error(), "full 40-character commit")
+	require.NoError(t, GitHubSkillRequest{Source: "o/r", Skill: "s", Tag: label}.Validate())
+	tag, commit := SplitRef(label)
+	assert.Equal(t, label, tag)
+	assert.Empty(t, commit)
 
 	// A short commit is not special: it is a tag name for the server. A tag named deadbeef is valid.
-	tag, commit := SplitRef("deadbeef")
+	tag, commit = SplitRef("deadbeef")
 	assert.Equal(t, "deadbeef", tag)
 	assert.Empty(t, commit)
 	assert.NoError(t, GitHubSkillRequest{Source: "o/r", Skill: "s", Tag: "deadbeef"}.Validate())
@@ -370,6 +383,25 @@ func TestCollectEntries(t *testing.T) {
 		assert.False(t, complete, "more matches exist than the cap reads")
 		assert.Equal(t, lookupMaxPages, calls)
 		assert.Len(t, entries, lookupMaxPages*lookupPageSize)
+	})
+
+	// A server can send no total. The client then reports the size of the page, which must not end the search.
+	t.Run("a missing total does not end the search at the first page", func(t *testing.T) {
+		var offsets []int
+		entries, complete, err := collectEntries(func(limit, offset int) ([]SkillEntry, int, error) {
+			offsets = append(offsets, offset)
+			switch offset {
+			case 0:
+				return page(lookupPageSize), lookupPageSize, nil // total = size of the page
+			case lookupPageSize:
+				return page(lookupPageSize), lookupPageSize, nil
+			}
+			return page(3), 3, nil
+		})
+		require.NoError(t, err)
+		assert.True(t, complete)
+		assert.Len(t, entries, 2*lookupPageSize+3)
+		assert.Equal(t, []int{0, lookupPageSize, 2 * lookupPageSize}, offsets)
 	})
 
 	t.Run("an empty page ends the search", func(t *testing.T) {

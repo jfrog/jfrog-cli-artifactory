@@ -13,6 +13,9 @@ import (
 	"github.com/jfrog/jfrog-client-go/utils/log"
 )
 
+// maxSearchLimit is the largest page that the search API accepts. A larger value gets an HTTP 400.
+const maxSearchLimit = 100
+
 type SearchCommand struct {
 	serverDetails *config.ServerDetails
 	query         string
@@ -113,6 +116,9 @@ func (sc *SearchCommand) runSkillsAPISearch() error {
 		}
 		if total > sc.offset+len(items) {
 			log.Info(fmt.Sprintf("Repository '%s': showing %d of %d matches. Use --offset %d for the next page.", repo, len(items), total, sc.offset+len(items)))
+		} else if len(items) == limit {
+			// The server sent no total, or the total ends at this page. A full page can have a next page.
+			log.Info(fmt.Sprintf("Repository '%s': showing %d matches. More matches may exist. Use --offset %d for the next page.", repo, len(items), sc.offset+len(items)))
 		}
 	}
 
@@ -193,8 +199,8 @@ func GetSearchFlags() []components.Flag {
 
 func parseLimitOffset(c *components.Context) (limit, offset int, err error) {
 	if v := strings.TrimSpace(c.GetStringFlagValue("limit")); v != "" {
-		if limit, err = strconv.Atoi(v); err != nil || limit < 1 {
-			return 0, 0, fmt.Errorf("--limit must be a positive number")
+		if limit, err = strconv.Atoi(v); err != nil || limit < 1 || limit > maxSearchLimit {
+			return 0, 0, fmt.Errorf("--limit must be a number from 1 to %d", maxSearchLimit)
 		}
 	}
 	if v := strings.TrimSpace(c.GetStringFlagValue("offset")); v != "" {

@@ -56,7 +56,7 @@ type SummaryRow struct {
 type summaryJSON struct {
 	Slug    string `json:"slug"`
 	Version string `json:"version"`
-	// Commit is the full commit of a GitHub skill. It is the value that --version accepts.
+	// Commit is the full commit of a GitHub skill. It is for scripts. The table does not print it.
 	Commit  string       `json:"commit,omitempty"`
 	Results []SummaryRow `json:"results"`
 }
@@ -145,8 +145,7 @@ func PrintInstallSummary(entityLabel, slug, version string, results []SummaryRow
 }
 
 // PrintInstallSummaryWithCommit is PrintInstallSummary for a GitHub skill. version is the label or the tag.
-// commit is the full commit: the table prints it after the results, and JSON has it in the commit field. It is
-// the value that --version accepts. An empty commit prints nothing.
+// commit is the full commit. JSON has it in the commit field for scripts. The table does not print it.
 func PrintInstallSummaryWithCommit(entityLabel, slug, version, commit string, results []SummaryRow, format string) error {
 	if len(results) == 0 {
 		return nil
@@ -160,12 +159,15 @@ func PrintInstallSummaryWithCommit(entityLabel, slug, version, commit string, re
 		fmt.Println(string(data))
 		return nil
 	}
-	log.Info(entityLabel + " installation summary for '" + slug + "' " + WithVersionPrefix(version) + ":")
+	// A GitHub skill (commit set) shows its label as the server sent it. Adding "v" would change a label such as
+	// 0.0.0-<time>-<sha12>, which a user can pass back to --version.
+	shown := version
+	if commit == "" {
+		shown = WithVersionPrefix(version)
+	}
+	log.Info(entityLabel + " installation summary for '" + slug + "' " + shown + ":")
 	if err := coreutils.PrintTableWrapWords(results, "Installed", "No "+strings.ToLower(entityLabel)+"s installed", false); err != nil {
 		log.Warn("Failed to render install summary: " + err.Error())
-	}
-	if commit != "" {
-		log.Info("Commit: " + commit)
 	}
 	return nil
 }

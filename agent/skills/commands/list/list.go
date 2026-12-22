@@ -42,9 +42,9 @@ type repoListRow struct {
 	Version     string `json:"version" col-name:"Version"`
 	Description string `json:"description" col-name:"Description"`
 	Source      string `json:"source" col-name:"Source"`
-	// Commit is the full commit of a GitHub skill (empty for local skills). It is the value that
-	// install --version accepts; the version column can hold a label that --version does not accept.
-	Commit string `json:"commit,omitempty" col-name:"Commit" omitempty:"true"`
+	// Commit is the full commit of a GitHub skill (empty for local skills). It is in the JSON for scripts.
+	// The table does not show it: the version column holds the label.
+	Commit string `json:"commit,omitempty"`
 }
 
 // localListRow is one row for local mode (jf agent skills list --harness).
@@ -57,6 +57,8 @@ type localListRow struct {
 	GitHubSource   string `json:"source,omitempty" col-name:"GITHUB SOURCE" omitempty:"true"`
 	RegistryLatest string `json:"registryLatest,omitempty" col-name:"REGISTRY LATEST" omitempty:"true"`
 	Status         string `json:"status,omitempty" col-name:"STATUS" omitempty:"true"`
+	// Commit is the installed commit of a GitHub skill. It is in the JSON for scripts. The table does not show it.
+	Commit string `json:"commit,omitempty"`
 }
 
 // ListCommand lists skills from Artifactory or from a local agent install directory.
@@ -283,7 +285,15 @@ func (lc *ListCommand) listLocalSkills() error {
 		if manifest != nil && strings.TrimSpace(manifest.InstalledVersion) != "" {
 			installedVer = strings.TrimSpace(manifest.InstalledVersion)
 		}
+		installedCommit := ""
+		if manifest != nil && manifest.Source != "" {
+			installedCommit = installedVer
+			if label := strings.TrimSpace(manifest.InstalledLabel); label != "" {
+				installedVer = label
+			}
+		}
 		row := localListRow{
+			Commit:      installedCommit,
 			Name:        entry.Name(),
 			Version:     installedVer,
 			Description: meta.Description,

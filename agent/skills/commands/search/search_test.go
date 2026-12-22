@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	agentcommon "github.com/jfrog/jfrog-cli-artifactory/agent/common"
+	"github.com/jfrog/jfrog-cli-core/v2/plugins/components"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,5 +38,24 @@ func TestRunRejectsPagingWithProp(t *testing.T) {
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "cannot be used with --prop")
 		})
+	}
+}
+
+// The search API accepts a limit from 1 to 100. The command rejects other values before any network call.
+func TestParseLimitOffsetRejectsLimitOutsideRange(t *testing.T) {
+	flags := func(limit string) *components.Context {
+		c := &components.Context{}
+		c.AddStringFlag("limit", limit)
+		return c
+	}
+	for _, value := range []string{"0", "-1", "101", "1000", "abc"} {
+		_, _, err := parseLimitOffset(flags(value))
+		require.Error(t, err, value)
+		require.Contains(t, err.Error(), "--limit must be a number from 1 to 100", value)
+	}
+	for _, value := range []string{"1", "50", "100"} {
+		limit, _, err := parseLimitOffset(flags(value))
+		require.NoError(t, err, value)
+		require.NotZero(t, limit)
 	}
 }

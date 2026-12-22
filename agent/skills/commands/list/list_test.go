@@ -158,6 +158,39 @@ func TestListLocalSkills_InstalledVersionPrefersManifest(t *testing.T) {
 	assert.Equal(t, "5.0.0", results[0].Version)
 }
 
+// A GitHub skill shows its label as the version, and the full commit only in the JSON commit field. A manifest
+// without a label (an older install, or a server that sent none) shows the commit.
+func TestListLocalSkills_GitHubSkillShowsLabelAndKeepsCommit(t *testing.T) {
+	const commit = "3f2a9c1e4b7d0123456789abcdef0123456789ab"
+	projectRoot := t.TempDir()
+	skillsPath := testProjectSkillsDir(t, projectRoot)
+	for slug, label := range map[string]string{"with-label": "v1.2.0", "no-label": ""} {
+		makeSkillDir(t, skillsPath, slug, "0.0.1", "desc")
+		require.NoError(t, agentcommon.WriteInstallInfoManifest(filepath.Join(skillsPath, slug), common.SkillInfoManifestFile, common.SkillInfoManifest{
+			Repo: "skills", Slug: slug, InstalledVersion: commit, InstalledLabel: label, Source: "o/r",
+			Scope: "project", Agent: "cursor", ProjectDir: projectRoot,
+		}))
+	}
+
+	captureLog(t)
+	cmd := &ListCommand{agentName: "cursor"}
+	cmd.SetProjectDir(projectRoot).SetFormat("json")
+	jsonOut := captureStdout(t, func() {
+		require.NoError(t, cmd.Run())
+	})
+	var results []localListRow
+	require.NoError(t, json.Unmarshal(jsonOut, &results))
+	require.Len(t, results, 2)
+	byName := map[string]localListRow{}
+	for _, row := range results {
+		byName[row.Name] = row
+	}
+	assert.Equal(t, "v1.2.0", byName["with-label"].Version)
+	assert.Equal(t, commit, byName["with-label"].Commit)
+	assert.Equal(t, commit, byName["no-label"].Version)
+	assert.Equal(t, commit, byName["no-label"].Commit)
+}
+
 func TestListCommand_CheckUpdatesRequiresServer(t *testing.T) {
 	cmd := &ListCommand{}
 	cmd.SetAgentName("cursor").

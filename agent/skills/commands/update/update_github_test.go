@@ -314,16 +314,22 @@ func TestResolveGitHubSourceLocalInstallsOnly(t *testing.T) {
 	assert.Equal(t, []common.AgentTarget{local}, matching)
 }
 
-// A manifest that cannot be parsed does not tell where the skill came from, so update does not touch it.
-func TestResolveGitHubSourceSkipsTargetWithUnreadableManifest(t *testing.T) {
+// A manifest that cannot be parsed does not tell where the skill came from. When no GitHub source is known, this is a
+// local update and it works as before: no target is dropped. When a GitHub source is chosen, the target is skipped.
+func TestResolveGitHubSourceUnreadableManifest(t *testing.T) {
 	base := t.TempDir()
 	broken := writeTargetManifest(t, filepath.Join(base, "broken"), "o/r", "")
 	require.NoError(t, os.WriteFile(filepath.Join(broken.DestinationDir, ".jfrog", common.SkillInfoManifestFile), []byte("{not json"), 0o600))
 	local := writeTargetManifest(t, filepath.Join(base, "local"), "", "")
+	github := writeTargetManifest(t, filepath.Join(base, "github"), "o/r", "")
 
 	source, _, matching := resolveGitHubSource(common.SourceFlags{}, "", []common.AgentTarget{broken, local})
 	assert.Empty(t, source)
-	assert.Equal(t, []common.AgentTarget{local}, matching)
+	assert.Equal(t, []common.AgentTarget{broken, local}, matching, "a local update keeps every target")
+
+	source, _, matching = resolveGitHubSource(common.SourceFlags{}, "", []common.AgentTarget{broken, github})
+	assert.Equal(t, "o/r", source)
+	assert.Equal(t, []common.AgentTarget{github}, matching, "with a GitHub source, the unreadable target is skipped")
 
 	_, _, matching = resolveGitHubSource(common.SourceFlags{Source: "o/r"}, "", []common.AgentTarget{broken})
 	assert.Len(t, matching, 1, "--source names the source, so the target is used")

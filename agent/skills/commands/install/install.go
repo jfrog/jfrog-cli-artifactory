@@ -123,12 +123,12 @@ func (ic *InstallCommand) Version() string { return ic.version }
 // Label returns the version label of a GitHub skill (the tag, or 0.0.0-<time>-<sha12>). It can be empty.
 func (ic *InstallCommand) Label() string { return ic.label }
 
-// DisplayVersion is the version to show to the user: the label of a GitHub skill, or the short commit
+// DisplayVersion is the version to show to the user: the label of a GitHub skill, or the commit
 // when the server sent no label.
 func (ic *InstallCommand) DisplayVersion() string { return ic.displayVersion() }
 
-// fullCommit is the full commit of a GitHub skill, or empty for a local skill. It is the value that --version
-// accepts, so the summary prints it next to the label.
+// fullCommit is the full commit of a GitHub skill, or empty for a local skill. The JSON summary has it
+// in the commit field for scripts. The table does not print it.
 func (ic *InstallCommand) fullCommit() string {
 	if ic.IsGitHub() && common.IsFullCommit(ic.version) {
 		return ic.version
@@ -141,7 +141,7 @@ func (ic *InstallCommand) displayVersion() string {
 		if ic.label != "" {
 			return ic.label
 		}
-		return common.ShortCommit(ic.version)
+		return ic.version
 	}
 	return ic.version
 }
@@ -368,7 +368,7 @@ func sourceName(source string) string {
 // fetchGitHubSkill downloads the skill with GET api/v1/download?source=&skill=. GitHub skills carry
 // no JFrog evidence, so the evidence check and the Xray status diagnosis are skipped.
 func (ic *InstallCommand) fetchGitHubSkill(tmpDir string) (string, error) {
-	// The server accepts only a tag or a full commit. A label or a short commit is not resolved here.
+	// The tag parameter takes a Git tag or a version label. The commit parameter takes a full commit.
 	req := common.GitHubSkillRequest{Source: ic.source, Skill: ic.slug, Tag: ic.tag, Commit: ic.commit}
 	result, err := common.DownloadSkillFromSource(ic.serverDetails, ic.repoKey, req, tmpDir)
 	if err != nil {
@@ -651,6 +651,7 @@ func (ic *InstallCommand) writeSkillInfoManifest(target common.AgentTarget) erro
 		Repo:             ic.repoKey,
 		Slug:             slug,
 		InstalledVersion: ic.version,
+		InstalledLabel:   ic.label,
 		Scope:            string(target.Scope),
 		Agent:            target.Agent.Name,
 		Source:           ic.source,

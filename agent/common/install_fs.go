@@ -34,6 +34,9 @@ type InstallInfoManifest struct {
 	ProjectDir       string `json:"projectDir,omitempty"`
 	// Source is the GitHub owner/repo of a skill installed from a GitHub remote; empty for local skills.
 	Source string `json:"source,omitempty"`
+	// InstalledLabel is the version label that the server sent for the installed commit (a tag or
+	// 0.0.0-<time>-<sha12>). It is for display only: update ignores it. Empty when the server sent no label.
+	InstalledLabel string `json:"installedLabel,omitempty"`
 	// RequestedRef is the tag or commit the user asked for (GitHub skills); empty means the default branch.
 	RequestedRef string `json:"requestedRef,omitempty"`
 }
