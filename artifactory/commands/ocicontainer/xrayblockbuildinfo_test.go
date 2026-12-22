@@ -170,9 +170,6 @@ func TestBuildFromTagFolderOnXrayBlockReturnsBlockError(t *testing.T) {
 		{name: "fallback off", modify: func(labib *localAgentBuildInfoBuilder, _ *fakeFatManifestManager, _ *fakeInspectContainerManager) {
 			labib.SetBuildFromSearchOnXrayBlock(false)
 		}},
-		{name: "pull", modify: func(labib *localAgentBuildInfoBuilder, _ *fakeFatManifestManager, _ *fakeInspectContainerManager) {
-			labib.commandType = Pull
-		}},
 		// SkipDockerImageIdVerificationEnv leaves the local image id empty.
 		{name: "no local image id", modify: func(labib *localAgentBuildInfoBuilder, _ *fakeFatManifestManager, _ *fakeInspectContainerManager) {
 			labib.buildInfoBuilder.imageSha2 = ""
@@ -207,6 +204,42 @@ func TestBuildFromTagFolderOnXrayBlockReturnsBlockError(t *testing.T) {
 			assert.Empty(t, manager.taggedFiles)
 		})
 	}
+}
+
+// manifest.json is read, but Xray blocks reading the image config, which gives the number of base image layers.
+func TestBuildFromTagFolderOnXrayBlockedConfig(t *testing.T) {
+	labib, manager, _ := newXrayBlockedTagFolderBuilder(t)
+	manager.xrayBlocked = map[string]bool{"docker-local/app/1/" + digestToLayer(localConfigSha): true}
+	manager.files = map[string]string{testManifest: `{"config":{"digest":"` + localConfigSha + `"},` +
+		`"layers":[{"digest":"sha256:layer1"},{"digest":"sha256:layer2"}]}`}
+
+	buildInfo, err := labib.Build("")
+	require.NoError(t, err)
+	require.NotNil(t, buildInfo)
+	require.Len(t, buildInfo.Modules, 1)
+	assertImageModule(t, buildInfo.Modules[0], "app:1")
+	sort.Strings(manager.taggedFiles)
+	assert.Equal(t, folderFiles("app/1"), manager.taggedFiles)
+
+	// With the fallback off, the Xray block error is returned.
+	labib, manager, _ = newXrayBlockedTagFolderBuilder(t)
+	labib.SetBuildFromSearchOnXrayBlock(false)
+	manager.xrayBlocked = map[string]bool{"docker-local/app/1/" + digestToLayer(localConfigSha): true}
+	manager.files = map[string]string{testManifest: `{"config":{"digest":"` + localConfigSha + `"},"layers":[{"digest":"sha256:layer1"}]}`}
+	buildInfo, err = labib.Build("")
+	assert.True(t, IsXrayDownloadBlockedError(err), "expected the Xray block error, got: %v", err)
+	assert.Nil(t, buildInfo)
+	assert.Empty(t, manager.taggedFiles)
+}
+
+// On pull, an Xray block is a warning and no build-info is created, as before.
+func TestPullOnXrayBlockIsWarning(t *testing.T) {
+	labib, manager, _ := newXrayBlockedTagFolderBuilder(t)
+	labib.commandType = Pull
+	buildInfo, err := labib.Build("")
+	assert.NoError(t, err)
+	assert.Nil(t, buildInfo)
+	assert.Empty(t, manager.taggedFiles)
 }
 
 func TestBuildFromPlatformFolderOnXrayBlock(t *testing.T) {
