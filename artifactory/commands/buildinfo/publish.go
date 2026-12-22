@@ -360,10 +360,13 @@ func (bpc *BuildPublishCommand) getNextBuildNumber(buildName string, servicesMan
 }
 
 // setVcsPropsOnArtifacts sets VCS properties on all artifacts in the build info.
-// Artifacts with OriginalDeploymentRepo are tagged directly by exact path.
-// Artifacts missing OriginalDeploymentRepo are resolved via the dedicated build-artifacts API
-// (one indexed call) instead of an instance-wide wildcard fan-out across all local repos.
-// Never fails the build publish - only logs debug messages on errors.
+// Artifacts with OriginalDeploymentRepo are tagged directly by exact path. When that search returns
+// fewer items than requested or its lookup fails (e.g. a Maven SNAPSHOT recorded as -SNAPSHOT but
+// stored under a timestamped name), the whole build is resolved through the dedicated build-artifacts
+// API as a fallback. Artifacts missing OriginalDeploymentRepo are resolved through the same API; it
+// is called at most once per publish. A SetProps failure alone does not trigger the fallback.
+// If fewer artifacts were tagged than the build info lists, one warning is logged with the untagged
+// count, the likely causes and the last error. Never fails the build publish.
 func (bpc *BuildPublishCommand) setVcsPropsOnArtifacts(
 	servicesManager artifactory.ArtifactoryServicesManager,
 	buildInfo *buildinfo.BuildInfo,
@@ -386,16 +389,37 @@ func (bpc *BuildPublishCommand) setVcsPropsOnArtifacts(
 	}
 	present, missingCount := extractArtifactPaths(buildInfo)
 	log.Debug("VCS: Extracted", len(present), "direct paths,", missingCount, "missing OriginalDeploymentRepo")
+	total := len(present) + missingCount
+
+	var tagged int
+	var lastErr error
+	needBuildLookup := missingCount > 0
 	// Artifacts WITH OriginalDeploymentRepo: tag directly by exact path.
 	if len(present) > 0 {
-		setPropsOnArtifacts(servicesManager, present, props)
+		outcome := setPropsOnArtifacts(servicesManager, present, props)
+		tagged = outcome.tagged
+		lastErr = outcome.err
+		// A SetProps failure with every item found is not a lookup problem, so the build lookup cannot
+		// help. A lookup that failed on its last attempt can, even if an earlier attempt found items.
+		if outcome.found < len(present) || outcome.lookupFailed {
+			log.Debug("CI VCS: exact-path search found", outcome.found, "of", len(present), "artifacts, falling back to the build-artifacts lookup")
+			needBuildLookup = true
+		}
 	}
-	// Artifacts WITHOUT OriginalDeploymentRepo: resolve via the dedicated build-artifacts API
-	// (one indexed call) instead of the old instance-wide wildcard fan-out.
-	if missingCount > 0 {
-		setPropsViaBuildSearch(servicesManager, buildInfo.Name, buildInfo.Number,
+	// Artifacts WITHOUT OriginalDeploymentRepo, or missed by the exact-path search: resolve via the
+	// dedicated build-artifacts API (one indexed call for the whole build).
+	if needBuildLookup {
+		outcome := setPropsViaBuildSearch(servicesManager, buildInfo.Name, buildInfo.Number,
 			bpc.buildConfiguration.GetProject(), props)
+		// Limit: tagged is a raw count, not a per-artifact one. The two steps can tag the same artifacts
+		// and the build lookup can return more items than the build info lists, which can hide a missed
+		// artifact. An entry Artifactory does not list gives a false warning.
+		tagged = max(tagged, outcome.tagged)
+		if outcome.err != nil {
+			lastErr = outcome.err
+		}
 	}
+	warnIfUntagged(total, tagged, lastErr)
 }
 
 func (bpc *BuildPublishCommand) excludeDependenciesByScope(buildInfo *buildinfo.BuildInfo) {
