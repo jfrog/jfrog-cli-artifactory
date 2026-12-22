@@ -221,6 +221,27 @@ func TestBuildFromTagFolderOnXrayBlockedConfig(t *testing.T) {
 	sort.Strings(manager.taggedFiles)
 	assert.Equal(t, folderFiles("app/1"), manager.taggedFiles)
 
+	// The manifest names the files, so a blob of an earlier push is left out, even when the blob count matches.
+	labib, manager, _ = newXrayBlockedTagFolderBuilder(t)
+	manager.xrayBlocked = map[string]bool{"docker-local/app/1/" + digestToLayer(localConfigSha): true}
+	manager.tagFolder = append(manager.tagFolder, utils.ResultItem{Repo: "docker-local", Path: "app/1", Name: "sha256__stale"})
+	manager.files = map[string]string{testManifest: `{"config":{"digest":"` + localConfigSha + `"},"layers":[{"digest":"sha256:layer1"}]}`}
+	buildInfo, err = labib.Build("")
+	require.NoError(t, err)
+	require.NotNil(t, buildInfo)
+	assert.Equal(t, []string{ManifestJsonFile, digestToLayer(localConfigSha), "sha256__layer1"}, artifactNames(buildInfo.Modules[0]))
+	sort.Strings(manager.taggedFiles)
+	assert.Equal(t, []string{"app/1/" + ManifestJsonFile, "app/1/" + digestToLayer(localConfigSha), "app/1/sha256__layer1"}, manager.taggedFiles)
+
+	// A layer of the manifest that isn't in the folder gives the Xray block error.
+	labib, manager, _ = newXrayBlockedTagFolderBuilder(t)
+	manager.xrayBlocked = map[string]bool{"docker-local/app/1/" + digestToLayer(localConfigSha): true}
+	manager.files = map[string]string{testManifest: `{"config":{"digest":"` + localConfigSha + `"},"layers":[{"digest":"sha256:layer1"},{"digest":"sha256:layer3"}]}`}
+	buildInfo, err = labib.Build("")
+	assert.True(t, IsXrayDownloadBlockedError(err), "expected the Xray block error, got: %v", err)
+	assert.Nil(t, buildInfo)
+	assert.Empty(t, manager.taggedFiles)
+
 	// With the fallback off, the Xray block error is returned.
 	labib, manager, _ = newXrayBlockedTagFolderBuilder(t)
 	labib.SetBuildFromSearchOnXrayBlock(false)

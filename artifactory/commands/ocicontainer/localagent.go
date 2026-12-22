@@ -71,7 +71,7 @@ func (labib *localAgentBuildInfoBuilder) Build(module string) (*buildinfo.BuildI
 	if err != nil {
 		if IsXrayDownloadBlockedError(err) && labib.commandType == Push {
 			// The image is in Artifactory, but Xray blocks reading its manifest.json.
-			return labib.handleXrayBlockOnPush(candidateLayers, module, err)
+			return labib.handleXrayBlockOnPush(candidateLayers, nil, module, err)
 		}
 		// On pull, an Xray block is a warning as any other search failure.
 		log.Warn("Failed to collect build-info. No layer(s) was found for image:'" + labib.buildInfoBuilder.image.name + "'. Hint, try to delete the image from the local cache and rerun the command")
@@ -87,19 +87,23 @@ func (labib *localAgentBuildInfoBuilder) Build(module string) (*buildinfo.BuildI
 	buildInfo, err := labib.buildInfoBuilder.createBuildInfo(labib.commandType, manifest, candidateLayers, module)
 	if IsXrayDownloadBlockedError(err) && labib.commandType == Push {
 		// manifest.json was read, but Xray blocks reading the image config.
-		return labib.handleXrayBlockOnPush(candidateLayers, module, err)
+		return labib.handleXrayBlockOnPush(candidateLayers, manifest, module, err)
 	}
 	return buildInfo, err
 }
 
 // Handle an Xray policy that blocks reading the pushed single manifest image: create the build-info from the search
-// results of its tag folder when enabled. Otherwise, or when the image files can't be told for sure, return the Xray
-// block error, and the caller decides whether it fails the command.
-func (labib *localAgentBuildInfoBuilder) handleXrayBlockOnPush(tagFolder map[string]*utils.ResultItem, module string, blockErr error) (*buildinfo.BuildInfo, error) {
-	if labib.buildFromSearchOnXrayBlock {
-		return labib.buildFromTagFolder(tagFolder, module, blockErr)
+// results of its tag folder when enabled. manifest is the read manifest.json when only the config is blocked, else nil.
+// Otherwise, or when the image files can't be told for sure, return the Xray block error, and the caller decides
+// whether it fails the command.
+func (labib *localAgentBuildInfoBuilder) handleXrayBlockOnPush(tagFolder map[string]*utils.ResultItem, manifest *manifest, module string, blockErr error) (*buildinfo.BuildInfo, error) {
+	if !labib.buildFromSearchOnXrayBlock {
+		return nil, blockErr
 	}
-	return nil, blockErr
+	if manifest != nil {
+		return labib.buildFromManifestFiles(tagFolder, manifest, module, blockErr)
+	}
+	return labib.buildFromTagFolder(tagFolder, module, blockErr)
 }
 
 // Create the build-info of a pushed manifest list (OCI index), e.g. an image built by Docker 29 with a provenance attestation.

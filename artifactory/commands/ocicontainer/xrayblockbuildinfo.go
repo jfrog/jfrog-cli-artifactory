@@ -26,8 +26,21 @@ import (
 
 // Create the build-info of a pushed single manifest image, from the search results of its tag folder.
 func (labib *localAgentBuildInfoBuilder) buildFromTagFolder(tagFolder map[string]*utils.ResultItem, module string, blockErr error) (*buildinfo.BuildInfo, error) {
-	builder := labib.buildInfoBuilder
 	imageFiles, reason := labib.getTagFolderImageFiles(tagFolder)
+	return labib.buildFromImageFiles(imageFiles, reason, module, blockErr)
+}
+
+// Create the build-info of a pushed single manifest image whose manifest.json was read but whose config Xray blocks.
+// The manifest names the files of the image, so blobs of earlier pushes in the tag folder are left out.
+func (labib *localAgentBuildInfoBuilder) buildFromManifestFiles(tagFolder map[string]*utils.ResultItem, manifest *manifest, module string, blockErr error) (*buildinfo.BuildInfo, error) {
+	imageFiles, reason := getManifestImageFiles(tagFolder, manifest)
+	return labib.buildFromImageFiles(imageFiles, reason, module, blockErr)
+}
+
+// Create the build-info of a single manifest image from its files: manifest.json, the config and the layers.
+// When reason isn't empty, the files couldn't be told for sure, and blockErr is returned.
+func (labib *localAgentBuildInfoBuilder) buildFromImageFiles(imageFiles []utils.ResultItem, reason, module string, blockErr error) (*buildinfo.BuildInfo, error) {
+	builder := labib.buildInfoBuilder
 	if reason != "" {
 		log.Debug("Couldn't create the build-info from the search results of the tag folder: " + reason)
 		return nil, blockErr
@@ -183,6 +196,38 @@ func getImageFiles(folder map[string]*utils.ResultItem, configDigest string, lay
 	}
 	sort.Slice(layers, func(i, j int) bool { return layers[i].Name < layers[j].Name })
 	return append([]utils.ResultItem{*manifestItem, *configItem}, layers...), ""
+}
+
+// Return the files that manifest names in its folder: manifest.json, the config, and the layers in the manifest order.
+// Other blobs in the folder, such as those of earlier pushes of the tag, are left out. Foreign layers aren't in
+// Artifactory and are skipped. Returns the reason when a file of the manifest isn't in the folder.
+func getManifestImageFiles(folder map[string]*utils.ResultItem, manifest *manifest) ([]utils.ResultItem, string) {
+	manifestItem := folder[ManifestJsonFile]
+	if manifestItem == nil {
+		return nil, ManifestJsonFile + " isn't in the folder"
+	}
+	configItem := folder[digestToLayer(manifest.Config.Digest)]
+	if configItem == nil {
+		return nil, "the config " + manifest.Config.Digest + " of " + ManifestJsonFile + " isn't in the folder"
+	}
+	imageFiles := []utils.ResultItem{*manifestItem, *configItem}
+	added := map[string]bool{}
+	for _, manifestLayer := range manifest.Layers {
+		layerName := digestToLayer(manifestLayer.Digest)
+		if added[layerName] {
+			continue
+		}
+		item := folder[layerName]
+		if item == nil {
+			if handleForeignLayer(manifestLayer.MediaType, layerName) == nil {
+				continue
+			}
+			return nil, "the layer " + manifestLayer.Digest + " of " + ManifestJsonFile + " isn't in the folder"
+		}
+		added[layerName] = true
+		imageFiles = append(imageFiles, *item)
+	}
+	return imageFiles, ""
 }
 
 // Return the manifest folders under imageRoot that hold a file with the given name.
