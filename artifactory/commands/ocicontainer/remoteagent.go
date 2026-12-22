@@ -54,6 +54,8 @@ func (rabib *RemoteAgentBuildInfoBuilder) Build(module string) (*buildinfo.Build
 // Decide whether the image found is a single manifest (manifest.json) or a manifest list (list.manifest.json).
 // The tag folder may hold both: a manifest left by an earlier push of the tag, next to the manifest list of the
 // current push. The manifest list is then used when its digest is the digest of the image, and the manifest isn't.
+// The digests are the docker.manifest.digest properties that Artifactory sets on both files. When a file has no such
+// property, manifest.json is used as before, and a stale one fails with a clear error in createPushBuildProperties.
 func (rabib *RemoteAgentBuildInfoBuilder) isSingleManifestImage(results map[string]*utils.ResultItem) bool {
 	manifestResult := results[ManifestJsonFile]
 	if manifestResult == nil {
@@ -71,7 +73,11 @@ func (rabib *RemoteAgentBuildInfoBuilder) isSingleManifestImage(results map[stri
 	return true
 }
 
+// Return the docker.manifest.digest property of a manifest file, or an empty string for a nil result.
 func getManifestDigest(manifestResult *utils.ResultItem) string {
+	if manifestResult == nil {
+		return ""
+	}
 	return manifestResult.GetProperty("docker.manifest.digest")
 }
 
