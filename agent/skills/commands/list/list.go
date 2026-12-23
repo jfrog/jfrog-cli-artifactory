@@ -42,6 +42,9 @@ type repoListRow struct {
 	Version     string `json:"version" col-name:"Version"`
 	Description string `json:"description" col-name:"Description"`
 	Source      string `json:"source" col-name:"Source"`
+	// Commit is the full commit of a GitHub skill (empty for local skills). It is in the JSON for scripts.
+	// The table does not show it: the version column holds the label.
+	Commit string `json:"commit,omitempty"`
 }
 
 // localListRow is one row for local mode (jf agent skills list --harness).
@@ -51,8 +54,11 @@ type localListRow struct {
 	Description    string `json:"description" col-name:"Description"`
 	Repo           string `json:"repo" col-name:"REPO"`
 	Path           string `json:"path" col-name:"PATH"`
+	GitHubSource   string `json:"source,omitempty" col-name:"GITHUB SOURCE" omitempty:"true"`
 	RegistryLatest string `json:"registryLatest,omitempty" col-name:"REGISTRY LATEST" omitempty:"true"`
 	Status         string `json:"status,omitempty" col-name:"STATUS" omitempty:"true"`
+	// Commit is the installed commit of a GitHub skill. It is in the JSON for scripts. The table does not show it.
+	Commit string `json:"commit,omitempty"`
 }
 
 // ListCommand lists skills from Artifactory or from a local agent install directory.
@@ -67,6 +73,12 @@ type ListCommand struct {
 	sortBy        string
 	sortOrder     string
 	checkUpdates  bool
+	filter        string
+}
+
+func (lc *ListCommand) SetFilter(filter string) *ListCommand {
+	lc.filter = strings.TrimSpace(filter)
+	return lc
 }
 
 func (lc *ListCommand) SetServerDetails(details *config.ServerDetails) *ListCommand {
@@ -164,25 +176,38 @@ func (lc *ListCommand) Run() error {
 }
 
 func (lc *ListCommand) listRepoSkills() error {
-	items, err := common.ListSkills(lc.serverDetails, lc.repoKey, lc.limit, lc.sortBy)
+	// The filter applies before the limit, so --limit counts matching skills.
+	fetchLimit := lc.limit
+	if lc.filter != "" {
+		fetchLimit = 0
+	}
+	items, err := common.ListSkillEntries(lc.serverDetails, lc.repoKey, fetchLimit, lc.sortBy)
 	if err != nil {
 		return err
 	}
 
 	results := make([]repoListRow, 0, len(items))
+	needle := strings.ToLower(lc.filter)
 	for _, item := range items {
-		name := item.Slug
-		latestVersion := ""
-		if item.LatestVersion != nil {
-			latestVersion = item.LatestVersion.Version
+		sourceLabel := repoListSourcePrefix + lc.repoKey
+		if item.Source != "" {
+			sourceLabel = "GitHub: " + item.Source
+		}
+		if needle != "" && !strings.Contains(strings.ToLower(item.Name+" "+item.Description+" "+sourceLabel), needle) {
+			continue
 		}
 		results = append(results, repoListRow{
-			Name:        name,
-			Version:     latestVersion,
-			Description: item.Summary,
-			Source:      repoListSourcePrefix + lc.repoKey,
+			Name:        item.Name,
+			Version:     item.Version,
+			Description: item.Description,
+			Source:      sourceLabel,
+			Commit:      item.Commit,
 		})
 	}
+	if lc.filter != "" && lc.limit > 0 && len(results) > lc.limit {
+		results = results[:lc.limit]
+	}
+	log.Info(common.ScopeNote)
 	return lc.printRepoResults(results)
 }
 
@@ -260,12 +285,23 @@ func (lc *ListCommand) listLocalSkills() error {
 		if manifest != nil && strings.TrimSpace(manifest.InstalledVersion) != "" {
 			installedVer = strings.TrimSpace(manifest.InstalledVersion)
 		}
+		installedCommit := ""
+		if manifest != nil && manifest.Source != "" {
+			installedCommit = installedVer
+			if label := strings.TrimSpace(manifest.InstalledLabel); label != "" {
+				installedVer = label
+			}
+		}
 		row := localListRow{
+			Commit:      installedCommit,
 			Name:        entry.Name(),
 			Version:     installedVer,
 			Description: meta.Description,
 			Repo:        repo,
 			Path:        skillDisplayPath(skillDir, projectDir, lc.global),
+		}
+		if manifest != nil {
+			row.GitHubSource = manifest.Source
 		}
 		if lc.checkUpdates {
 			lc.fillUpdateStatus(&row, slugForAPI)
@@ -302,7 +338,8 @@ func checkUpdateStatusFromSemverComparison(semverComparison int) string {
 }
 
 func (lc *ListCommand) fillUpdateStatus(row *localListRow, slug string) {
-	if row.Repo == "" || row.Repo == manifestRepoUnknownDisplay {
+	// A GitHub skill has a commit as its version. It cannot be compared with the local versions of a skill with the same name.
+	if row.Repo == "" || row.Repo == manifestRepoUnknownDisplay || row.GitHubSource != "" {
 		row.RegistryLatest = emDash
 		row.Status = listCheckStatusUnknown
 		return
@@ -348,7 +385,7 @@ func (lc *ListCommand) printRepoResults(results []repoListRow) error {
 		log.Info("No skills found.")
 		return nil
 	}
-	return coreutils.PrintTable(results, "Skills", "No skills found", false)
+	return coreutils.PrintTableWrapWords(results, "Skills", "No skills found", false)
 }
 
 func (lc *ListCommand) printLocalResults(results []localListRow) error {
@@ -367,7 +404,7 @@ func (lc *ListCommand) printLocalResults(results []localListRow) error {
 		log.Info("No skills found.")
 		return nil
 	}
-	return coreutils.PrintTable(results, "Skills", "No skills found", false)
+	return coreutils.PrintTableWrapWords(results, "Skills", "No skills found", false)
 }
 
 // RunList is the CLI action for `jf agent skills list`.
@@ -448,7 +485,8 @@ func RunList(c *components.Context) error {
 		SetLimit(limit).
 		SetSortBy(sortBy).
 		SetSortOrder(sortOrder).
-		SetCheckUpdates(checkUpdates)
+		SetCheckUpdates(checkUpdates).
+		SetFilter(c.GetStringFlagValue("filter"))
 
 	if repoKey != "" || (agentName != "" && checkUpdates) {
 		serverDetails, err := agentcommon.GetServerDetails(c)

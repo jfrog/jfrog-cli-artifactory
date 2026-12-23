@@ -547,6 +547,10 @@ const (
 	projectDir          = "project-dir"
 	agentGlobal         = "agent-global"
 	agentLimit          = "agent-" + limit
+	agentOffset         = "agent-offset"
+	skillSource         = "skill-source"
+	skillAllowGitHub    = "skill-allow-github-install"
+	agentFilter         = "agent-filter"
 	agentSortBy         = "agent-" + sortBy
 	agentSortOrder      = "agent-" + sortOrder
 	agentCheckUpdates   = "agent-check-updates"
@@ -915,19 +919,19 @@ var commandFlags = map[string][]string{
 		url, user, password, accessToken, serverId, repo, agentFormat,
 	},
 	SkillsInstall: {
-		url, user, password, accessToken, serverId, repo, version, harness, projectDir, agentGlobal, installPath, agentFormat, agentQuiet,
+		url, user, password, accessToken, serverId, repo, version, skillSource, skillAllowGitHub, harness, projectDir, agentGlobal, installPath, agentFormat, agentQuiet,
 	},
 	SkillsUpdate: {
-		url, user, password, accessToken, serverId, repo, version, harness, projectDir, agentGlobal, installPath, agentFormat, agentQuiet, dryRun, agentForce,
+		url, user, password, accessToken, serverId, repo, version, skillSource, harness, projectDir, agentGlobal, installPath, agentFormat, agentQuiet, dryRun, agentForce,
 	},
 	SkillsDelete: {
 		url, user, password, accessToken, serverId, repo, version, dryRun,
 	},
 	SkillsSearch: {
-		url, user, password, accessToken, serverId, repo, agentFormat, propSearch,
+		url, user, password, accessToken, serverId, repo, agentFormat, propSearch, agentLimit, agentOffset,
 	},
 	SkillsList: {
-		url, user, password, accessToken, serverId, repo, harness, projectDir, agentGlobal, agentFormat, agentLimit, agentSortBy, agentSortOrder, agentCheckUpdates,
+		url, user, password, accessToken, serverId, repo, harness, projectDir, agentGlobal, agentFormat, agentFilter, agentLimit, agentSortBy, agentSortOrder, agentCheckUpdates,
 	},
 	AgentApm: {
 		serverId, BuildName, BuildNumber, module, Project,
@@ -1256,6 +1260,10 @@ var flagsMap = map[string]components.Flag{
 	projectDir:          components.NewStringFlag(projectDir, "Project root directory combined with each agent's project path from config. Default: current directory when --global is not set. Mutually exclusive with --global.", components.SetMandatoryFalse()),
 	agentGlobal:         components.NewBoolFlag(global, "Install, update, or list under each agent's global directory from config instead of under the project root. Mutually exclusive with --project-dir.", components.WithBoolDefaultValueFalse()),
 	agentLimit:          components.NewStringFlag(limit, "Maximum number of skills to return. Fetches all by default.", components.SetMandatoryFalse()),
+	agentOffset:         components.NewStringFlag("offset", "Number of results to skip (paging). Search only.", components.SetMandatoryFalse()),
+	skillSource:         components.NewStringFlag("source", "GitHub repository of the skill as owner/repo. Installs the skill through a Skills remote repository, or a virtual repository with a GitHub remote member. Without it, the skill is a local skill, or a GitHub skill already downloaded through the repository.", components.SetMandatoryFalse()),
+	skillAllowGitHub:    components.NewBoolFlag("allow-github-install", "[Default: false] Install a GitHub skill that was already downloaded through the repository, without --source and without asking. Without it, the command asks in a terminal and fails in quiet or CI mode. Environment variable: JFROG_SKILLS_ALLOW_GITHUB_INSTALL.", components.WithBoolDefaultValueFalse()),
+	agentFilter:         components.NewStringFlag("filter", "With --repo: keep only skills whose name, description or source contains this text.", components.SetMandatoryFalse()),
 	agentSortBy:         components.NewStringFlag(sortBy, "Field to sort by. With --repo: updated (default), downloads. With --harness: name (default, only option).", components.SetMandatoryFalse()),
 	agentSortOrder:      components.NewStringFlag(sortOrder, "Sort order for --harness. Supported: asc (default), desc. Not supported with --repo.", components.SetMandatoryFalse()),
 	agentCheckUpdates:   components.NewBoolFlag(checkUpdates, "With --harness only: compare installed skills to the registry (requires jf config server). Adds registry latest and status columns. Not supported with --repo.", components.WithBoolDefaultValueFalse()),

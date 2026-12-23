@@ -3,11 +3,15 @@ package common
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/coreutils"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 )
+
+// commitIDPattern matches a full commit (40 characters) or the short form that the CLI shows (12 characters).
+var commitIDPattern = regexp.MustCompile(`^(?:[0-9a-fA-F]{12}|[0-9a-fA-F]{40})$`)
 
 // WarningError wraps an error that should be reported as a warning, not a fatal failure.
 type WarningError struct {
@@ -47,11 +51,15 @@ type SummaryRow struct {
 	Path   string `json:"path" col-name:"Path"`
 	Status string `json:"status" col-name:"Status"`
 	Detail string `json:"detail" col-name:"Detail"`
+	// Commit is the full commit that this target got (GitHub skills). It is for scripts: JSON only, no table column.
+	Commit string `json:"commit,omitempty"`
 }
 
 type summaryJSON struct {
-	Slug    string       `json:"slug"`
-	Version string       `json:"version"`
+	Slug    string `json:"slug"`
+	Version string `json:"version"`
+	// Commit is the full commit of a GitHub skill. It is for scripts. The table does not print it.
+	Commit  string       `json:"commit,omitempty"`
 	Results []SummaryRow `json:"results"`
 }
 
@@ -135,11 +143,18 @@ func PrintUpdateAllSummary(entityLabel string, results []UpdateAllSummaryRow, fo
 // PrintInstallSummary renders a table or JSON summary of an install/update run.
 // entityLabel is used in the table heading (e.g. "Skill" or "Plugin").
 func PrintInstallSummary(entityLabel, slug, version string, results []SummaryRow, format string) error {
+	return PrintInstallSummaryWithCommit(entityLabel, slug, version, "", false, results, format)
+}
+
+// PrintInstallSummaryWithCommit is PrintInstallSummary for a GitHub skill when fromGitHub is true. version is the
+// label or the tag. commit is the full commit, or empty when the run installed several commits (each row of the
+// JSON then has its own commit). JSON has it in the commit field for scripts. The table does not print it.
+func PrintInstallSummaryWithCommit(entityLabel, slug, version, commit string, fromGitHub bool, results []SummaryRow, format string) error {
 	if len(results) == 0 {
 		return nil
 	}
 	if strings.EqualFold(format, "json") {
-		payload := summaryJSON{Slug: slug, Version: version, Results: results}
+		payload := summaryJSON{Slug: slug, Version: version, Commit: commit, Results: results}
 		data, err := json.MarshalIndent(payload, "", "  ")
 		if err != nil {
 			return fmt.Errorf("failed to marshal install summary: %w", err)
@@ -147,9 +162,24 @@ func PrintInstallSummary(entityLabel, slug, version string, results []SummaryRow
 		fmt.Println(string(data))
 		return nil
 	}
-	log.Info(entityLabel + " installation summary for '" + slug + "' v" + version + ":")
-	if err := coreutils.PrintTable(results, "Installed", "No "+strings.ToLower(entityLabel)+"s installed", false); err != nil {
+	// A GitHub skill shows its label as the server sent it. Adding "v" would change a label such as
+	// 0.0.0-<time>-<sha12>, which a user can pass back to --version.
+	shown := version
+	if !fromGitHub {
+		shown = WithVersionPrefix(version)
+	}
+	log.Info(entityLabel + " installation summary for '" + slug + "' " + shown + ":")
+	if err := coreutils.PrintTableWrapWords(results, "Installed", "No "+strings.ToLower(entityLabel)+"s installed", false); err != nil {
 		log.Warn("Failed to render install summary: " + err.Error())
 	}
 	return nil
+}
+
+// WithVersionPrefix adds the "v" prefix to a version that starts with a digit. A tag such as v1.2.0, a branch
+// name, a label that starts with a letter, and a commit id (12 or 40 hexadecimal characters) are printed as they are.
+func WithVersionPrefix(version string) string {
+	if version == "" || version[0] < '0' || version[0] > '9' || commitIDPattern.MatchString(version) {
+		return version
+	}
+	return "v" + version
 }
