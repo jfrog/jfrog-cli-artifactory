@@ -113,25 +113,50 @@ func (vc *VSCodeForkCommand) Run() error {
 
 // detectInstallation attempts to find the IDE installation
 func (vc *VSCodeForkCommand) detectInstallation() (string, error) {
-	paths := vc.forkConfig.GetAllInstallPaths()
+	if productJsonPath, found := findProductJson(vc.forkConfig.GetAllInstallPaths(), vc.forkConfig.ProductJson); found {
+		return productJsonPath, nil
+	}
+	return "", fmt.Errorf("%s installation not found in standard locations", vc.forkConfig.DisplayName)
+}
 
-	for _, path := range paths {
-		// Expand environment variables and home directory
-		expandedPath := os.ExpandEnv(path)
-		if strings.HasPrefix(expandedPath, "~") {
-			home, err := os.UserHomeDir()
-			if err == nil {
-				expandedPath = filepath.Join(home, expandedPath[2:])
-			}
+// findProductJson returns the first candidate install directory that contains productJson.
+func findProductJson(installPaths []string, productJson string) (string, bool) {
+	for _, path := range installPaths {
+		expandedPath, ok := expandInstallPath(path)
+		if !ok {
+			continue
 		}
-
-		productJsonPath := filepath.Join(expandedPath, vc.forkConfig.ProductJson)
+		productJsonPath := filepath.Join(expandedPath, productJson)
 		if fileutils.IsPathExists(productJsonPath, false) {
-			return productJsonPath, nil
+			return productJsonPath, true
 		}
 	}
+	return "", false
+}
 
-	return "", fmt.Errorf("%s installation not found in standard locations", vc.forkConfig.DisplayName)
+// expandInstallPath expands $VAR / ${VAR} references and a leading "~".
+// Install paths must use the ${VAR} form on every OS: os.Expand does not understand
+// Windows-style %VAR%. It reports false when a referenced variable is unset or empty
+// (e.g. LOCALAPPDATA in some service/CI contexts), because the result would be a
+// bogus path rooted at the filesystem root.
+func expandInstallPath(path string) (string, bool) {
+	resolved := true
+	expanded := os.Expand(path, func(name string) string {
+		value := os.Getenv(name)
+		if value == "" {
+			resolved = false
+		}
+		return value
+	})
+	if !resolved {
+		return "", false
+	}
+	if strings.HasPrefix(expanded, "~") {
+		if home, err := os.UserHomeDir(); err == nil {
+			expanded = filepath.Join(home, expanded[2:])
+		}
+	}
+	return expanded, true
 }
 
 // checkWritePermissions verifies write access to product.json

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
@@ -294,4 +295,55 @@ func TestSetupVSCodeFork_AllForks(t *testing.T) {
 		assert.NotEmpty(t, config.InstallPaths)
 		assert.Equal(t, "product.json", config.ProductJson)
 	}
+}
+
+// Install paths are expanded with os.Expand, which does not understand Windows-style %VAR%.
+func TestVSCodeForks_InstallPathsUseExpandableEnvSyntax(t *testing.T) {
+	for name, forkConfig := range VSCodeForks {
+		for goos, paths := range forkConfig.InstallPaths {
+			for _, path := range paths {
+				assert.NotContains(t, path, "%", "%s (%s): %q uses %%VAR%%, which is never expanded; use ${VAR}", name, goos, path)
+			}
+		}
+	}
+}
+
+func TestVSCodeForks_WindowsPerUserPathUsesLocalAppData(t *testing.T) {
+	for name, forkConfig := range VSCodeForks {
+		found := false
+		for _, path := range forkConfig.InstallPaths["windows"] {
+			if strings.HasPrefix(path, `${LOCALAPPDATA}\Programs\`) && strings.HasSuffix(path, `\resources\app`) {
+				found = true
+			}
+		}
+		assert.True(t, found, "%s: no per-user ${LOCALAPPDATA}\\Programs\\<IDE>\\resources\\app install path for windows", name)
+	}
+}
+
+func TestFindProductJson_ExpandsEnvVar(t *testing.T) {
+	localAppData := t.TempDir()
+	t.Setenv("LOCALAPPDATA", localAppData)
+	appDir := filepath.Join(localAppData, "Programs", "Cursor", "resources", "app")
+	require.NoError(t, os.MkdirAll(appDir, 0755))
+	expected := filepath.Join(appDir, "product.json")
+	require.NoError(t, os.WriteFile(expected, []byte("{}"), 0644))
+
+	// Forward slashes keep the test portable; the expansion under test is the same on every OS.
+	found, ok := findProductJson([]string{"/nonexistent/app", "${LOCALAPPDATA}/Programs/Cursor/resources/app"}, "product.json")
+	assert.True(t, ok)
+	assert.Equal(t, expected, found)
+}
+
+func TestFindProductJson_SkipsUnsetVariable(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", "")
+	_, ok := findProductJson([]string{"${LOCALAPPDATA}/Programs/Cursor/resources/app"}, "product.json")
+	assert.False(t, ok)
+}
+
+func TestExpandInstallPath_Tilde(t *testing.T) {
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	expanded, ok := expandInstallPath("~/Applications/X")
+	assert.True(t, ok)
+	assert.Equal(t, filepath.Join(home, "Applications", "X"), expanded)
 }

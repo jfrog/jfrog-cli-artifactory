@@ -33,7 +33,7 @@ var VSCodeForks = map[string]*VSCodeForkConfig{
 			},
 			"windows": {
 				`C:\Program Files\Microsoft VS Code\resources\app`,
-				`%LOCALAPPDATA%\Programs\Microsoft VS Code\resources\app`,
+				`${LOCALAPPDATA}\Programs\Microsoft VS Code\resources\app`,
 			},
 			"linux": {
 				"/usr/share/code/resources/app",
@@ -53,7 +53,7 @@ var VSCodeForks = map[string]*VSCodeForkConfig{
 				"~/Applications/Cursor.app/Contents/Resources/app",
 			},
 			"windows": {
-				`%LOCALAPPDATA%\Programs\Cursor\resources\app`,
+				`${LOCALAPPDATA}\Programs\Cursor\resources\app`,
 				`C:\Program Files\Cursor\resources\app`,
 			},
 			"linux": {
@@ -73,7 +73,7 @@ var VSCodeForks = map[string]*VSCodeForkConfig{
 				"~/Applications/Windsurf.app/Contents/Resources/app",
 			},
 			"windows": {
-				`%LOCALAPPDATA%\Programs\Windsurf\resources\app`,
+				`${LOCALAPPDATA}\Programs\Windsurf\resources\app`,
 				`C:\Program Files\Windsurf\resources\app`,
 			},
 			"linux": {
@@ -93,7 +93,7 @@ var VSCodeForks = map[string]*VSCodeForkConfig{
 				"~/Applications/Kiro.app/Contents/Resources/app",
 			},
 			"windows": {
-				`%LOCALAPPDATA%\Programs\Kiro\resources\app`,
+				`${LOCALAPPDATA}\Programs\Kiro\resources\app`,
 				`C:\Program Files\Kiro\resources\app`,
 			},
 			"linux": {
