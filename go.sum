@@ -380,8 +380,8 @@ github.com/jfrog/jfrog-cli-core/v2 v2.60.1-0.20261223195626-6036143abe57 h1:o3iC
 github.com/jfrog/jfrog-cli-core/v2 v2.60.1-0.20261223195626-6036143abe57/go.mod h1:+kcJzMpYEnwHg/F11gKmKMYHjvqSKtp/e7aJfgQKpjo=
 github.com/jfrog/jfrog-cli-evidence v0.9.0 h1:i9DhkQUxSZkhpp5oGR+N+SVAaqWDiUylbJcoDhM91uQ=
 github.com/jfrog/jfrog-cli-evidence v0.9.0/go.mod h1:R9faPfyQESBmKrdZCmHvlpmYSHmffswjNnFeT3RMq8I=
-github.com/jfrog/jfrog-client-go v1.55.1-0.20261221101956-5e37e4903365 h1:6nls8KlJy/V/0AX1ZBDNyMqTFCvB0QaHavYDL2YJ6Xg=
-github.com/jfrog/jfrog-client-go v1.55.1-0.20261221101956-5e37e4903365/go.mod h1:OWTzAZAksDxYBPHKHsUvjHcZgxLgixHuxtkdoq20zKo=
+github.com/jfrog/jfrog-client-go v1.55.1-0.20261222175147-5abf5004f6d1 h1:Eh71GSu4TWAjfZJsJl5S4Q/8TfdNi1rd2p9g0p4pBhA=
+github.com/jfrog/jfrog-client-go v1.55.1-0.20261222175147-5abf5004f6d1/go.mod h1:OWTzAZAksDxYBPHKHsUvjHcZgxLgixHuxtkdoq20zKo=
 github.com/kevinburke/ssh_config v1.6.0 h1:J1FBfmuVosPHf5GRdltRLhPJtJpTlMdKTBjRgTaQBFY=
 github.com/kevinburke/ssh_config v1.6.0/go.mod h1:q2RIzfka+BXARoNexmF9gkxEX7DmvbW9P4hIVx2Kg4M=
 github.com/klauspost/compress v1.4.1/go.mod h1:RyIbtBH6LamlWaDj8nUwkbUhJ87Yi3uG0guNDohfE1A=

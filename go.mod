@@ -10,9 +10,9 @@ require (
 	github.com/jedib0t/go-pretty/v6 v6.8.3
 	github.com/jfrog/build-info-go v1.13.1-0.20261119035914-0b17e15171f8
 	github.com/jfrog/gofrog v1.7.8
-	github.com/jfrog/jfrog-cli-core/v2 v2.60.1-0.20261223195626-6036143abe57
+	github.com/jfrog/jfrog-cli-core/v2 v2.60.1-0.20261119051937-b4b31ed75132
 	github.com/jfrog/jfrog-cli-evidence v0.9.0
-	github.com/jfrog/jfrog-client-go v1.55.1-0.20261221101956-5e37e4903365
+	github.com/jfrog/jfrog-client-go v1.55.1-0.20261014133608-3b4b900d8174
 	github.com/pkg/errors v0.9.1
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.12.1
@@ -24,6 +24,8 @@ require (
 	helm.sh/helm/v3 v3.19.2
 	oras.land/oras-go/v2 v2.6.4
 )
+
+require golang.org/x/net v0.62.0 // indirect
 
 require (
 	dario.cat/mergo v1.0.2 // indirect
@@ -180,7 +182,6 @@ require (
 	go.yaml.in/yaml/v2 v2.4.4 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/crypto v0.58.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
 	golang.org/x/sync v0.24.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect
@@ -201,3 +202,10 @@ require (
 // replace github.com/gfleury/go-bitbucket-v1 => github.com/gfleury/go-bitbucket-v1 v0.0.0-20230825095122-9bc1711434ab
 
 // replace github.com/ktrysmt/go-bitbucket => github.com/ktrysmt/go-bitbucket v0.9.80
+
+// Remove these two replace lines before this PR merges. They pin the unreleased branches of
+// jfrog-client-go#1420 and jfrog-cli-core#1650 (core: branch RTECO-2796-skills-pre-go-1.27, the same commits
+// as #1650 on the core commit before its Go 1.27.4 bump). After both are released, set the require lines to the released versions.
+replace github.com/jfrog/jfrog-cli-core/v2 => github.com/jfrog/jfrog-cli-core/v2 v2.60.1-0.20261223195626-6036143abe57
+
+replace github.com/jfrog/jfrog-client-go => github.com/jfrog/jfrog-client-go v1.55.1-0.20261222175147-5abf5004f6d1
