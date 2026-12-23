@@ -308,7 +308,7 @@ func GetImageTagWithDigest(filePath string) (*Image, string, error) {
 	var buildxMetaData buildxMetaData
 	data, err := os.ReadFile(filePath)
 	if errorutils.CheckError(err) != nil {
-		log.Debug("os.ReadFile failed with '%s'\n", err)
+		log.Debug(fmt.Sprintf("os.ReadFile failed with '%s'", err))
 		return nil, "", err
 	}
 	err = json.Unmarshal(data, &buildxMetaData)
@@ -553,6 +553,9 @@ func (builder *buildInfoBuilder) createMultiPlatformBuildInfo(fatManifest *FatMa
 			Parent:    imageLongNameWithoutRepo,
 		})
 	}
+	if builder.skipTaggingLayers {
+		return buildInfo, nil
+	}
 	return buildInfo, setBuildProperties(builder.workingDirectory, builder.buildName, builder.buildNumber, builder.project, builder.imageLayers, builder.serviceManager, builder.repositoryDetails.key, &builder.repositoryDetails)
 }
 
@@ -568,16 +571,28 @@ func getModuleIdByManifest(manifest ManifestDetails, baseModuleId string) string
 }
 
 func (builder *buildInfoBuilder) createPushBuildProperties(imageManifest *manifest, candidateLayers map[string]*utils.ResultItem) (artifacts []buildinfo.Artifact, dependencies []buildinfo.Dependency, imageLayers []utils.ResultItem, err error) {
+	manifestItem := candidateLayers[ManifestJsonFile]
+	if manifestItem == nil {
+		return nil, nil, nil, errorutils.CheckErrorf("couldn't find the manifest of image '%s' in Artifactory", builder.image.name)
+	}
+	// The config layer is next to the manifest. It is missing when the manifest found is not the image's,
+	// for example a manifest left in the tag folder by an earlier push.
+	configItem := candidateLayers[digestToLayer(builder.imageSha2)]
+	if configItem == nil {
+		return nil, nil, nil, errorutils.CheckErrorf("couldn't find the config layer '%s' of image '%s' next to its manifest '%s' in Artifactory",
+			builder.imageSha2, builder.image.name, manifestItem.GetItemRelativePath())
+	}
+
 	// Add artifacts.
-	artifacts = append(artifacts, getManifestArtifact(candidateLayers[ManifestJsonFile]))
-	artifacts = append(artifacts, candidateLayers[digestToLayer(builder.imageSha2)].ToArtifact())
+	artifacts = append(artifacts, getManifestArtifact(manifestItem))
+	artifacts = append(artifacts, configItem.ToArtifact())
 
 	// Add layers.
-	imageLayers = append(imageLayers, *candidateLayers[ManifestJsonFile])
-	imageLayers = append(imageLayers, *candidateLayers[digestToLayer(builder.imageSha2)])
+	imageLayers = append(imageLayers, *manifestItem)
+	imageLayers = append(imageLayers, *configItem)
 
 	totalLayers := len(imageManifest.Layers)
-	totalDependencies, err := builder.totalDependencies(candidateLayers[digestToLayer(builder.imageSha2)])
+	totalDependencies, err := builder.totalDependencies(configItem)
 	if err != nil {
 		return nil, nil, nil, err
 	}
