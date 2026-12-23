@@ -1,6 +1,6 @@
 module github.com/jfrog/jfrog-cli-artifactory
 
-go 1.27.4
+go 1.26.11
 
 require (
 	github.com/BurntSushi/toml v1.6.0
@@ -10,7 +10,7 @@ require (
 	github.com/jedib0t/go-pretty/v6 v6.8.3
 	github.com/jfrog/build-info-go v1.13.1-0.20261119035914-0b17e15171f8
 	github.com/jfrog/gofrog v1.7.8
-	github.com/jfrog/jfrog-cli-core/v2 v2.60.1-0.20261221101957-786d435c82c0
+	github.com/jfrog/jfrog-cli-core/v2 v2.60.1-0.20261223195626-6036143abe57
 	github.com/jfrog/jfrog-cli-evidence v0.9.0
 	github.com/jfrog/jfrog-client-go v1.55.1-0.20261221101956-5e37e4903365
 	github.com/pkg/errors v0.9.1
