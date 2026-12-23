@@ -21,8 +21,14 @@ type PushCommand struct {
 	ContainerCommand
 	threads         int
 	detailedSummary bool
-	result          *commandsutils.Result
+	// When an Xray policy blocks reading the pushed image from Artifactory, warn and skip build-info collection
+	// instead of failing the command.
+	skipBuildInfoOnXrayBlock bool
+	result                   *commandsutils.Result
 }
+
+// The flag of 'jf docker push' that sets skipBuildInfoOnXrayBlock.
+const SkipBuildInfoOnXrayBlockFlag = "skip-build-info-on-xray-block"
 
 func NewPushCommand(containerManagerType containerutils.ContainerManagerType) *PushCommand {
 	return &PushCommand{
@@ -57,6 +63,38 @@ func (pc *PushCommand) SetValidateSha(validateSha bool) *PushCommand {
 
 func (pc *PushCommand) IsValidateSha() bool {
 	return pc.ContainerCommandBase.IsValidateSha()
+}
+
+func (pc *PushCommand) SetSkipBuildInfoOnXrayBlock(skip bool) *PushCommand {
+	pc.skipBuildInfoOnXrayBlock = skip
+	return pc
+}
+
+func (pc *PushCommand) IsSkipBuildInfoOnXrayBlock() bool {
+	return pc.skipBuildInfoOnXrayBlock
+}
+
+// Handle an error of the build-info collection after the image was pushed.
+// An Xray policy can block reading the pushed image (HTTP 403), for example "Block download of unscanned artifacts" right after the push.
+// With skipBuildInfoOnXrayBlock, this is a warning and the command succeeds without build-info. Without it, the error says so.
+// Returns nil when the command should end successfully, and the other errors unchanged.
+func (pc *PushCommand) handleBuildInfoError(err error) error {
+	if !containerutils.IsXrayDownloadBlockedError(err) {
+		return err
+	}
+	if pc.skipBuildInfoOnXrayBlock {
+		log.Warn(fmt.Sprintf("The image '%s' was pushed, but an Xray policy blocks reading it from Artifactory (HTTP 403), "+
+			"so its build-info can't be collected. Skipping build-info collection.", pc.ImageTag()))
+		log.Debug(err.Error())
+		if pc.IsDetailedSummary() && pc.result == nil {
+			// The detailed summary lists no layers, as when no layers are found. The callers print the result, so it must be set.
+			return pc.layersMapToFileTransferDetails("", &[]servicesutils.ResultItem{})
+		}
+		return nil
+	}
+	return errorutils.CheckError(fmt.Errorf("the image '%s' was pushed, but an Xray policy blocks reading it from Artifactory, "+
+		"so its build-info can't be collected. To push without build-info in this case, add --%s. %w",
+		pc.ImageTag(), SkipBuildInfoOnXrayBlockFlag, err))
 }
 
 func (pc *PushCommand) Result() *commandsutils.Result {
@@ -163,7 +201,7 @@ func (pc *PushCommand) Run() error {
 			}
 			buildInfoModule, err := remoteBuilder.Build(pc.BuildConfiguration().GetModule())
 			if err != nil {
-				return err
+				return pc.handleBuildInfoError(err)
 			}
 			if buildInfoModule == nil {
 				return errorutils.CheckError(fmt.Errorf("failed to create build info module: module is nil"))
@@ -177,6 +215,9 @@ func (pc *PushCommand) Run() error {
 			if !toCollect {
 				// No build info collection triggered yet, build it now for the summary
 				if _, err = remoteBuilder.Build(""); err != nil {
+					if containerutils.IsXrayDownloadBlockedError(err) {
+						return pc.handleBuildInfoError(err)
+					}
 					return errorutils.CheckError(fmt.Errorf("failed to build summary info: %w", err))
 				}
 			}
@@ -190,14 +231,20 @@ func (pc *PushCommand) Run() error {
 	if err != nil {
 		return err
 	}
+	// When an Xray policy blocks reading the pushed manifest, and the build-info isn't skipped on an Xray block, create it
+	// from Artifactory search results. When the image files can't be told for sure, handleBuildInfoError handles the block.
+	builder.SetBuildFromSearchOnXrayBlock(!pc.skipBuildInfoOnXrayBlock)
 
 	if toCollect {
 		if err := build.SaveBuildGeneralDetails(buildName, buildNumber, pc.buildConfiguration.GetProject()); err != nil {
 			return err
 		}
 		buildInfoModule, err := builder.Build(pc.BuildConfiguration().GetModule())
-		if err != nil || buildInfoModule == nil {
-			return err
+		if err != nil {
+			return pc.handleBuildInfoError(err)
+		}
+		if buildInfoModule == nil {
+			return nil
 		}
 		if err = build.SaveBuildInfo(buildName, buildNumber, pc.BuildConfiguration().GetProject(), buildInfoModule); err != nil {
 			return err
@@ -211,7 +258,7 @@ func (pc *PushCommand) Run() error {
 			builder.SetSkipTaggingLayers(true)
 			_, err = builder.Build("")
 			if err != nil {
-				return err
+				return pc.handleBuildInfoError(err)
 			}
 		}
 		return pc.layersMapToFileTransferDetails(serverDetails.ArtifactoryUrl, builder.GetLayers())
