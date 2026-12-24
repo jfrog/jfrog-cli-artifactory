@@ -305,13 +305,31 @@ func (ic *InstallCommand) installToTarget(unzipDir string, target common.AgentTa
 }
 
 func (ic *InstallCommand) copyToTarget(unzipDir string, target common.AgentTarget) error {
-	if err := agentcommon.EnsureDestinationDir(target.DestinationDir); err != nil {
+	created, err := agentcommon.EnsureDestinationDirTracked(target.DestinationDir)
+	if err != nil {
 		return err
 	}
 	if err := agentcommon.CopyDir(unzipDir, target.DestinationDir); err != nil {
+		removeCreatedDir(created)
 		return err
 	}
-	return ic.writeSkillInfoManifest(target)
+	if err := ic.writeSkillInfoManifest(target); err != nil {
+		removeCreatedDir(created)
+		return err
+	}
+	return nil
+}
+
+// removeCreatedDir removes the folders that this install created, so a failed install leaves no
+// half-filled skill folder. The error of the install is the one to report, so a failed cleanup is
+// only logged.
+func removeCreatedDir(created string) {
+	if created == "" {
+		return
+	}
+	if err := os.RemoveAll(created); err != nil {
+		log.Warn(fmt.Sprintf("Could not remove the folder %s that the failed install created: %s", created, err.Error()))
+	}
 }
 
 // replaceTarget moves the old copy aside, installs the new one, and restores the old copy on failure.

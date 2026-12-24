@@ -167,10 +167,12 @@ func ResolvePathInstallBase(flags InstallFlagInput) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid --path %q: %w", flags.PathInstallBase, err)
 	}
-	// --path may point at a directory that doesn't exist yet; create it (including any
-	// missing parents) instead of failing, matching mkdir -p semantics on all platforms.
-	if err := EnsureDestinationDir(absPath); err != nil {
-		return "", fmt.Errorf("--path: %w", err)
+	// --path may point at a directory that does not exist yet. It is created with the skill
+	// folder, after the download, so a failed command leaves no empty folder behind.
+	if info, statErr := os.Stat(absPath); statErr == nil && !info.IsDir() {
+		return "", fmt.Errorf("--path: install destination %q exists and is not a directory", absPath)
+	} else if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+		return "", fmt.Errorf("--path: install destination %q is not accessible: %w", absPath, statErr)
 	}
 	return absPath, nil
 }

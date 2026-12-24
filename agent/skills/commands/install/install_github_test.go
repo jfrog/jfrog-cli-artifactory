@@ -579,3 +579,29 @@ func TestInstallGitHub_OptInWarningNamesTheChosenSource(t *testing.T) {
 		})
 	}
 }
+
+// A failed copy removes the folders that this install created, down to the topmost new one.
+func TestCopyToTarget_FailureRemovesCreatedFolders(t *testing.T) {
+	root := t.TempDir()
+	dest := filepath.Join(root, "new-base", "find-skills")
+	ic := &InstallCommand{slug: "find-skills"}
+
+	err := ic.copyToTarget(filepath.Join(root, "missing-unzip-dir"), common.AgentTarget{DestinationDir: dest})
+	require.Error(t, err)
+
+	assert.NoDirExists(t, filepath.Join(root, "new-base"))
+}
+
+// A failed copy keeps a folder that existed before the install.
+func TestCopyToTarget_FailureKeepsExistingFolder(t *testing.T) {
+	root := t.TempDir()
+	dest := filepath.Join(root, "find-skills")
+	require.NoError(t, os.MkdirAll(dest, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(dest, "NOTES.txt"), []byte("mine"), 0o600))
+	ic := &InstallCommand{slug: "find-skills"}
+
+	err := ic.copyToTarget(filepath.Join(root, "missing-unzip-dir"), common.AgentTarget{DestinationDir: dest})
+	require.Error(t, err)
+
+	assert.FileExists(t, filepath.Join(dest, "NOTES.txt"))
+}
