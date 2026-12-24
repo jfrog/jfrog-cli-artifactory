@@ -462,6 +462,24 @@ func TestDownloadSkillFromSourceMissingRepository(t *testing.T) {
 	assert.NotContains(t, de.Error(), "skill 's' was not found")
 }
 
+// Artifactory answers 400, not 404, when the settings of an unknown repository are read.
+func TestDownloadSkillFromSourceMissingRepositoryAnswering400(t *testing.T) {
+	sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/artifactory/api/repositories/") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"errors":[{"status":400,"message":"Bad Request"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"errors":[{"message":"Not found"}]}`))
+	})
+
+	_, err := DownloadSkillFromSource(sd, "no-such-repo", GitHubSkillRequest{Source: "o/r", Skill: "s"}, t.TempDir())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "repository 'no-such-repo' was not found on server "+sd.Url)
+}
+
 func TestDownloadSkillFromSourceForbiddenHTMLIsARateLimit(t *testing.T) {
 	sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)

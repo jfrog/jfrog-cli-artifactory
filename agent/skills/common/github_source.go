@@ -139,10 +139,17 @@ func DownloadSkillFromSource(serverDetails *config.ServerDetails, repoKey string
 // exists, or when its settings cannot be read, so the caller keeps the error of the original request.
 func missingRepoError(serviceManager artifactory.ArtifactoryServicesManager, serverDetails *config.ServerDetails, repoKey string) error {
 	_, _, err := agentcommon.RepoClassAndMembers(serviceManager, repoKey)
-	if !agentcommon.IsHTTPNotFound(err) {
+	if !isUnknownRepoStatus(err) {
 		return nil
 	}
 	return fmt.Errorf("repository '%s' was not found on server %s", repoKey, serverURL(serverDetails))
+}
+
+// isUnknownRepoStatus reports whether a read of the repository settings failed because the repository does not exist.
+// Artifactory answers 400 (not 404) for an unknown repository key on this call.
+func isUnknownRepoStatus(err error) bool {
+	status, ok := agentcommon.HTTPStatusOf(err)
+	return ok && (status == http.StatusNotFound || status == http.StatusBadRequest)
 }
 
 // serverURL returns the URL to show in an error message.
