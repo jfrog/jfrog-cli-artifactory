@@ -30,7 +30,7 @@ func ListSkills(serverDetails *config.ServerDetails, repoKey string, limit int, 
 	for page := 0; page < listMaxPages; page++ {
 		items, nextCursor, err := serviceManager.ListSkills(repoKey, skillsAPIPageSize, cursor, sortBy)
 		if err != nil {
-			return nil, err
+			return nil, explainNotFound(serviceManager, serverDetails, repoKey, err)
 		}
 		allItems = append(allItems, items...)
 		if limit > 0 && len(allItems) >= limit {
@@ -47,6 +47,18 @@ func ListSkills(serverDetails *config.ServerDetails, repoKey string, limit int, 
 		}
 	}
 	return allItems, nil
+}
+
+// explainNotFound replaces a 404 with "repository not found" when the repository does not exist. Any other error,
+// and a 404 of an existing repository, stay as they are.
+func explainNotFound(serviceManager artifactory.ArtifactoryServicesManager, serverDetails *config.ServerDetails, repoKey string, err error) error {
+	if !agentcommon.IsHTTPNotFound(err) {
+		return err
+	}
+	if missingErr := missingRepoError(serviceManager, serverDetails, repoKey); missingErr != nil {
+		return missingErr
+	}
+	return err
 }
 
 // ListVersions returns the versions published for <repoKey>/<slug> via the Skills API

@@ -117,6 +117,10 @@ func TestDownloadSkillFromSourceErrors(t *testing.T) {
 		{502, `{}`, BlockOther, "status 502", false},
 	} {
 		sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/artifactory/api/repositories/") {
+				_, _ = w.Write([]byte(`{"rclass":"remote"}`)) // the repository exists
+				return
+			}
 			w.WriteHeader(tc.status)
 			_, _ = w.Write([]byte(tc.body))
 		})
@@ -441,4 +445,84 @@ func TestNormalizeSource(t *testing.T) {
 	assert.Equal(t, "owner/repo", NormalizeSource("  owner/repo.GIT "))
 	assert.Equal(t, "owner/my.git.repo", NormalizeSource("owner/my.git.repo"))
 	assert.Equal(t, "owner/", NormalizeSource("owner/.git"), "an empty repository name stays invalid")
+}
+
+func TestDownloadSkillFromSourceMissingRepository(t *testing.T) {
+	sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound) // the download and the repository settings both answer 404
+		_, _ = w.Write([]byte(`{"errors":[{"message":"Not found"}]}`))
+	})
+
+	_, err := DownloadSkillFromSource(sd, "no-such-repo", GitHubSkillRequest{Source: "o/r", Skill: "s"}, t.TempDir())
+
+	var de *SourceDownloadError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, BlockNotFound, de.Kind)
+	assert.Contains(t, de.Error(), "repository 'no-such-repo' was not found on server "+sd.Url)
+	assert.NotContains(t, de.Error(), "skill 's' was not found")
+}
+
+func TestDownloadSkillFromSourceForbiddenHTMLIsARateLimit(t *testing.T) {
+	sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("<html>\n<head><title>403 Forbidden</title></head>\n<body>nginx</body>\n</html>"))
+	})
+
+	_, err := DownloadSkillFromSource(sd, "skills", GitHubSkillRequest{Source: "o/r", Skill: "s"}, t.TempDir())
+
+	var de *SourceDownloadError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, BlockForbidden, de.Kind)
+	assert.Contains(t, de.Error(), "rate limit")
+	assert.NotContains(t, de.Error(), "<html>")
+	assert.NotContains(t, de.Error(), "nginx")
+}
+
+func TestClassifyDownloadFailureCommitHint(t *testing.T) {
+	const hint = "A commit must be the full 40-character commit"
+	body := []byte(`{"errors":[{"message":"Not found"}]}`)
+	for _, tc := range []struct {
+		ref      string
+		wantHint bool
+	}{
+		{ref: "", wantHint: false},
+		{ref: "v1.2.0", wantHint: false},
+		{ref: "0.0.0-20261204153020-3f2a9c1e4b7d", wantHint: false},
+		{ref: "3f2a9c1", wantHint: true},
+		{ref: testCommit, wantHint: false},
+	} {
+		err := classifyDownloadFailure(http.StatusNotFound, body, "s", "skills", tc.ref)
+		assert.Equal(t, tc.wantHint, strings.Contains(err.Error(), hint), "ref %q: %v", tc.ref, err)
+	}
+}
+
+func TestListAndSearchExplainAMissingRepository(t *testing.T) {
+	sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"errors":[{"status":404,"message":"Not found"}]}`))
+	})
+
+	_, listErr := ListSkills(sd, "no-such-repo", 0, "")
+	_, _, searchErr := SearchSkillEntries(sd, "no-such-repo", "x", 10, 0)
+
+	for _, err := range []error{listErr, searchErr} {
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "repository 'no-such-repo' was not found on server "+sd.Url)
+		assert.NotContains(t, err.Error(), `"errors"`, "no raw JSON")
+	}
+}
+
+func TestListKeepsTheErrorOfAnExistingRepository(t *testing.T) {
+	sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/artifactory/api/repositories/") {
+			_, _ = w.Write([]byte(`{"rclass":"local"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+
+	_, err := ListSkills(sd, "skills", 0, "")
+
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "was not found on server")
 }

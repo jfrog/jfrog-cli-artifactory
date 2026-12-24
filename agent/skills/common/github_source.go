@@ -1,6 +1,7 @@
 package common
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/jfrog/jfrog-cli-core/v2/artifactory/utils"
 	"github.com/jfrog/jfrog-cli-core/v2/plugins/components"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
+	"github.com/jfrog/jfrog-client-go/artifactory"
 	"github.com/jfrog/jfrog-client-go/artifactory/services"
 )
 
@@ -24,6 +26,8 @@ const SkillVersionHeader = "X-JFrog-Skill-Version"
 var (
 	sourcePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	commitPattern = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
+	// shortCommitPattern matches an abbreviated commit id, which the server does not accept.
+	shortCommitPattern = regexp.MustCompile(`^[0-9a-fA-F]{7,39}$`)
 )
 
 // GitHubSkillRequest identifies one skill of a GitHub repository served by a Skills remote
@@ -109,7 +113,12 @@ func DownloadSkillFromSource(serverDetails *config.ServerDetails, repoKey string
 	if err != nil {
 		var statusErr *services.SkillDownloadError
 		if errors.As(err, &statusErr) {
-			return nil, classifyDownloadFailure(statusErr.StatusCode, statusErr.Body, req.Skill, repoKey)
+			if statusErr.StatusCode == http.StatusNotFound {
+				if missingErr := missingRepoError(sm, serverDetails, repoKey); missingErr != nil {
+					return nil, &SourceDownloadError{Status: http.StatusNotFound, Kind: BlockNotFound, Msg: missingErr.Error()}
+				}
+			}
+			return nil, classifyDownloadFailure(statusErr.StatusCode, statusErr.Body, req.Skill, repoKey, req.RequestedRef())
 		}
 		return nil, err
 	}
@@ -126,8 +135,36 @@ func DownloadSkillFromSource(serverDetails *config.ServerDetails, repoKey string
 	return &SourceDownloadResult{ZipPath: zipPath, Commit: strings.ToLower(download.Commit), Label: download.Label}, nil
 }
 
+// missingRepoError returns an error when repoKey does not exist on the server. It returns nil when the repository
+// exists, or when its settings cannot be read, so the caller keeps the error of the original request.
+func missingRepoError(serviceManager artifactory.ArtifactoryServicesManager, serverDetails *config.ServerDetails, repoKey string) error {
+	_, _, err := agentcommon.RepoClassAndMembers(serviceManager, repoKey)
+	if !agentcommon.IsHTTPNotFound(err) {
+		return nil
+	}
+	return fmt.Errorf("repository '%s' was not found on server %s", repoKey, serverURL(serverDetails))
+}
+
+// serverURL returns the URL to show in an error message.
+func serverURL(serverDetails *config.ServerDetails) string {
+	if serverDetails.Url != "" {
+		return serverDetails.Url
+	}
+	return serverDetails.ArtifactoryUrl
+}
+
+// isHTMLBody reports whether body is an HTML page, such as the error page of a proxy or a rate limiter.
+func isHTMLBody(body []byte) bool {
+	trimmed := bytes.ToLower(bytes.TrimSpace(body))
+	return bytes.HasPrefix(trimmed, []byte("<!doctype html")) || bytes.HasPrefix(trimmed, []byte("<html"))
+}
+
 // serverMessage extracts the first Artifactory error message from a JSON error body.
+// An HTML page gives no message, because it is not meant for the user.
 func serverMessage(body []byte) string {
+	if isHTMLBody(body) {
+		return ""
+	}
 	var parsed services.ErrorResponseWithMessage
 	if json.Unmarshal(body, &parsed) == nil && len(parsed.Errors) > 0 {
 		return strings.TrimSpace(parsed.Errors[0].Message)
@@ -135,17 +172,20 @@ func serverMessage(body []byte) string {
 	return strings.TrimSpace(string(body))
 }
 
-func classifyDownloadFailure(status int, body []byte, skill, repoKey string) error {
+func classifyDownloadFailure(status int, body []byte, skill, repoKey, ref string) error {
 	msg := serverMessage(body)
 	var kind BlockKind
 	var text string
 	switch status {
 	case http.StatusForbidden:
 		kind = BlockForbidden
-		text = fmt.Sprintf("download of '%s' from repository '%s' was denied (403). You may lack read permission. %s", skill, repoKey, msg)
+		text = forbiddenText(skill, repoKey, msg, isHTMLBody(body))
 	case http.StatusNotFound:
 		kind = BlockNotFound
-		text = fmt.Sprintf("skill '%s' was not found at the requested source, tag or commit: %s. A commit must be the full 40-character commit.", skill, msg)
+		text = fmt.Sprintf("skill '%s' was not found at the requested source, tag or commit: %s", skill, msg)
+		if shortCommitPattern.MatchString(ref) {
+			text += ". A commit must be the full 40-character commit"
+		}
 	case http.StatusBadRequest:
 		kind = BlockBadRequest
 		text = msg
@@ -160,6 +200,15 @@ func classifyDownloadFailure(status int, body []byte, skill, repoKey string) err
 		text = fmt.Sprintf("download of '%s' failed with status %d: %s", skill, status, msg)
 	}
 	return &SourceDownloadError{Status: status, Kind: kind, Msg: text}
+}
+
+// forbiddenText explains a 403 on a download. A page from a proxy or a rate limiter (an HTML body) is not a
+// permission answer from Artifactory, so the text names the rate limit and does not print the page.
+func forbiddenText(skill, repoKey, msg string, htmlBody bool) string {
+	if htmlBody {
+		return fmt.Sprintf("the server refused the request to download '%s' from repository '%s' (403). It can be a rate limit: wait a minute and try again. If it stays, check your read permission", skill, repoKey)
+	}
+	return fmt.Sprintf("download of '%s' from repository '%s' was denied (403). You may lack read permission. %s", skill, repoKey, msg)
 }
 
 // SkillEntry is one list or search row, including GitHub metadata.
@@ -181,7 +230,7 @@ func SearchSkillEntries(serverDetails *config.ServerDetails, repoKey, query stri
 	}
 	page, err := sm.SearchSkillsPage(repoKey, query, limit, offset)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, explainNotFound(sm, serverDetails, repoKey, err)
 	}
 	entries := make([]SkillEntry, 0, len(page.Results))
 	for _, r := range page.Results {
