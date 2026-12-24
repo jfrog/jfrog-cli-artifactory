@@ -550,6 +550,8 @@ const (
 	agentOffset         = "agent-offset"
 	skillSource         = "skill-source"
 	skillAllowGitHub    = "skill-allow-github-install"
+	skillVersion        = "skill-version"
+	skillDeleteVersion  = "skill-delete-version"
 	agentFilter         = "agent-filter"
 	agentSortBy         = "agent-" + sortBy
 	agentSortOrder      = "agent-" + sortOrder
@@ -919,13 +921,13 @@ var commandFlags = map[string][]string{
 		url, user, password, accessToken, serverId, repo, agentFormat,
 	},
 	SkillsInstall: {
-		url, user, password, accessToken, serverId, repo, version, skillSource, skillAllowGitHub, harness, projectDir, agentGlobal, installPath, agentFormat, agentQuiet,
+		url, user, password, accessToken, serverId, repo, skillVersion, skillSource, skillAllowGitHub, harness, projectDir, agentGlobal, installPath, agentFormat, agentQuiet,
 	},
 	SkillsUpdate: {
-		url, user, password, accessToken, serverId, repo, version, skillSource, harness, projectDir, agentGlobal, installPath, agentFormat, agentQuiet, dryRun, agentForce,
+		url, user, password, accessToken, serverId, repo, skillVersion, skillSource, harness, projectDir, agentGlobal, installPath, agentFormat, agentQuiet, dryRun, agentForce,
 	},
 	SkillsDelete: {
-		url, user, password, accessToken, serverId, repo, version, dryRun,
+		url, user, password, accessToken, serverId, repo, skillDeleteVersion, dryRun,
 	},
 	SkillsSearch: {
 		url, user, password, accessToken, serverId, repo, agentFormat, propSearch, agentLimit, agentOffset,
@@ -1243,7 +1245,7 @@ var flagsMap = map[string]components.Flag{
 	// Agent namespace-specific flags (shared by skills and agent-plugins commands)
 	repo:       components.NewStringFlag(repo, "Repository key in Artifactory.", components.SetMandatoryFalse()),
 	version:    components.NewStringFlag(version, "Package version (semver, e.g. 1.2.0) or \"latest\".", components.SetMandatoryFalse()),
-	agentQuiet: components.NewBoolFlag(quiet, "[Default: $CI] Set to true to skip interactive prompts.", components.WithBoolDefaultValueFalse()),
+	agentQuiet: components.NewBoolFlag(quiet, "Set to true to skip interactive prompts. When the CI environment variable is true, the default is true.", components.WithBoolDefaultValueFalse()),
 
 	// Skills-specific flags
 	installPath:         components.NewStringFlag(installPath, "Base directory for a direct install or update: files go under <path>/<slug>. Mutually exclusive with --harness, --project-dir, and --global.", components.SetMandatoryFalse()),
@@ -1261,8 +1263,10 @@ var flagsMap = map[string]components.Flag{
 	agentGlobal:         components.NewBoolFlag(global, "Install, update, or list under each agent's global directory from config instead of under the project root. Mutually exclusive with --project-dir.", components.WithBoolDefaultValueFalse()),
 	agentLimit:          components.NewStringFlag(limit, "Maximum number of skills to return. Fetches all by default.", components.SetMandatoryFalse()),
 	agentOffset:         components.NewStringFlag("offset", "Number of results to skip (paging). Search only.", components.SetMandatoryFalse()),
+	skillVersion:        components.NewStringFlag(version, "Skill version. A local skill: a semver version (for example 1.2.0) or \"latest\". A GitHub skill: a Git tag, a version label (the version shown by list and search) or the full 40-character commit. Default: the latest version, or the latest commit of the default branch.", components.SetMandatoryFalse()),
+	skillDeleteVersion:  components.NewStringFlag(version, "Version of the skill to delete (for example 1.2.0).", components.SetMandatory()),
 	skillSource:         components.NewStringFlag("source", "GitHub repository of the skill as owner/repo. Installs the skill through a Skills remote repository, or a virtual repository with a GitHub remote member. Without it, the skill is a local skill, or a GitHub skill already downloaded through the repository.", components.SetMandatoryFalse()),
-	skillAllowGitHub:    components.NewBoolFlag("allow-github-install", "[Default: false] Install a GitHub skill that was already downloaded through the repository, without --source and without asking. Without it, the command asks in a terminal and fails in quiet or CI mode. Environment variable: JFROG_SKILLS_ALLOW_GITHUB_INSTALL.", components.WithBoolDefaultValueFalse()),
+	skillAllowGitHub:    components.NewBoolFlag("allow-github-install", "Install a GitHub skill that was already downloaded through the repository, without --source and without asking. Without it, the command asks in a terminal and fails in quiet or CI mode. Environment variable: JFROG_SKILLS_ALLOW_GITHUB_INSTALL.", components.WithBoolDefaultValueFalse()),
 	agentFilter:         components.NewStringFlag("filter", "With --repo: keep only skills whose name, description or source contains this text.", components.SetMandatoryFalse()),
 	agentSortBy:         components.NewStringFlag(sortBy, "Field to sort by. With --repo: updated (default), downloads. With --harness: name (default, only option).", components.SetMandatoryFalse()),
 	agentSortOrder:      components.NewStringFlag(sortOrder, "Sort order for --harness. Supported: asc (default), desc. Not supported with --repo.", components.SetMandatoryFalse()),

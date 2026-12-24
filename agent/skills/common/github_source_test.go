@@ -434,3 +434,11 @@ func TestCollectEntries(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+func TestNormalizeSource(t *testing.T) {
+	assert.Equal(t, "owner/repo", NormalizeSource("owner/repo"))
+	assert.Equal(t, "owner/repo", NormalizeSource("owner/repo.git"))
+	assert.Equal(t, "owner/repo", NormalizeSource("  owner/repo.GIT "))
+	assert.Equal(t, "owner/my.git.repo", NormalizeSource("owner/my.git.repo"))
+	assert.Equal(t, "owner/", NormalizeSource("owner/.git"), "an empty repository name stays invalid")
+}

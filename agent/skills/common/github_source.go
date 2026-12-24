@@ -317,6 +317,16 @@ func SplitRef(ref string) (tag, commit string) {
 	return ref, ""
 }
 
+// NormalizeSource trims spaces and a ".git" suffix from --source, so that "owner/repo.git" means "owner/repo".
+// The server adds nothing to the name, so a ".git" suffix would give a repository that does not exist.
+func NormalizeSource(source string) string {
+	source = strings.TrimSpace(source)
+	if len(source) > len(".git") && strings.EqualFold(source[len(source)-len(".git"):], ".git") {
+		source = source[:len(source)-len(".git")]
+	}
+	return source
+}
+
 // SourceFlags holds --source.
 type SourceFlags struct {
 	Source string
@@ -325,7 +335,7 @@ type SourceFlags struct {
 // ReadSourceFlags reads and validates the GitHub flag of install, add and update.
 // For a GitHub skill, --version is a tag, a version label or a full commit.
 func ReadSourceFlags(c *components.Context) (SourceFlags, error) {
-	flags := SourceFlags{Source: strings.TrimSpace(c.GetStringFlagValue("source"))}
+	flags := SourceFlags{Source: NormalizeSource(c.GetStringFlagValue("source"))}
 	if flags.Source != "" && !sourcePattern.MatchString(flags.Source) {
 		return flags, fmt.Errorf("invalid --source %q: use the form owner/repo", flags.Source)
 	}
