@@ -150,6 +150,38 @@ func PrintInstallSummary(entityLabel, slug, version string, results []SummaryRow
 // label or the tag. commit is the full commit, or empty when the run installed several commits (each row of the
 // JSON then has its own commit). JSON has it in the commit field for scripts. The table does not print it.
 func PrintInstallSummaryWithCommit(entityLabel, slug, version, commit string, fromGitHub bool, results []SummaryRow, format string) error {
+	return printRunSummary(summaryWording{
+		heading:    entityLabel + " installation summary",
+		tableTitle: "Installed",
+		emptyText:  "No " + strings.ToLower(entityLabel) + "s installed",
+	}, slug, version, commit, fromGitHub, results, format)
+}
+
+// PrintUpdateSummaryWithCommit is PrintInstallSummaryWithCommit for an update. The heading says "update", and the
+// table title says "Updated" (or "Dry run"), because an update often installs nothing: the skill can be current, and
+// a dry run changes no file.
+func PrintUpdateSummaryWithCommit(entityLabel, slug, version, commit string, fromGitHub, dryRun bool, results []SummaryRow, format string) error {
+	wording := summaryWording{
+		heading:    entityLabel + " update summary",
+		tableTitle: "Updated",
+		emptyText:  "No " + strings.ToLower(entityLabel) + "s updated",
+	}
+	if dryRun {
+		wording.heading += " (dry run)"
+		wording.tableTitle = "Dry run"
+		wording.emptyText = "No " + strings.ToLower(entityLabel) + "s would be updated"
+	}
+	return printRunSummary(wording, slug, version, commit, fromGitHub, results, format)
+}
+
+// summaryWording holds the words of a summary that change between an install and an update.
+type summaryWording struct {
+	heading    string
+	tableTitle string
+	emptyText  string
+}
+
+func printRunSummary(wording summaryWording, slug, version, commit string, fromGitHub bool, results []SummaryRow, format string) error {
 	if len(results) == 0 {
 		return nil
 	}
@@ -168,8 +200,12 @@ func PrintInstallSummaryWithCommit(entityLabel, slug, version, commit string, fr
 	if !fromGitHub {
 		shown = WithVersionPrefix(version)
 	}
-	log.Info(entityLabel + " installation summary for '" + slug + "' " + shown + ":")
-	if err := coreutils.PrintTableWrapWords(results, "Installed", "No "+strings.ToLower(entityLabel)+"s installed", false); err != nil {
+	subject := "'" + slug + "'"
+	if shown != "" {
+		subject += " " + shown
+	}
+	log.Info(wording.heading + " for " + subject + ":")
+	if err := coreutils.PrintTableWrapWords(results, wording.tableTitle, wording.emptyText, false); err != nil {
 		log.Warn("Failed to render install summary: " + err.Error())
 	}
 	return nil

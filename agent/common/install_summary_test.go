@@ -213,3 +213,44 @@ func TestPrintInstallSummaryWithCommitSeveralCommits(t *testing.T) {
 	assert.Contains(t, logged.String(), "'s' "+label+":", "the table heading keeps the label as it is, without a v")
 	assert.NotContains(t, logged.String(), "v"+label)
 }
+
+// An update summary must not say "Installed": the skill can be current, and a dry run changes no file.
+func TestPrintUpdateSummaryWithCommitWording(t *testing.T) {
+	rows := []SummaryRow{{Agent: "path", Scope: "path", Path: "/p", Status: SummaryStatusSkipped, Detail: "version already 2.0.0"}}
+	for _, tc := range []struct {
+		name         string
+		dryRun       bool
+		wantHeading  string
+		wantTitle    string
+		wantNotInOut []string
+	}{
+		{name: "update", wantHeading: "Skill update summary for 's' v2.0.0:", wantTitle: "Updated", wantNotInOut: []string{"Installed", "installation summary"}},
+		{name: "dry run", dryRun: true, wantHeading: "Skill update summary (dry run) for 's' v2.0.0:", wantTitle: "Dry run", wantNotInOut: []string{"Installed", "installation summary"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := &bytes.Buffer{}
+			previous := log.GetLogger()
+			log.SetLogger(log.NewLogger(log.INFO, logged))
+			t.Cleanup(func() { log.SetLogger(previous) })
+
+			table := captureStdout(t, func() {
+				require.NoError(t, PrintUpdateSummaryWithCommit("Skill", "s", "2.0.0", "", false, tc.dryRun, rows, "table"))
+			})
+
+			assert.Contains(t, logged.String(), tc.wantHeading)
+			assert.Contains(t, logged.String()+table, tc.wantTitle)
+			for _, word := range tc.wantNotInOut {
+				assert.NotContains(t, logged.String()+table, word)
+			}
+		})
+	}
+
+	logged := &bytes.Buffer{}
+	previous := log.GetLogger()
+	log.SetLogger(log.NewLogger(log.INFO, logged))
+	t.Cleanup(func() { log.SetLogger(previous) })
+	captureStdout(t, func() {
+		require.NoError(t, PrintInstallSummaryWithCommit("Skill", "s", "2.0.0", "", false, rows, "table"))
+	})
+	assert.Contains(t, logged.String(), "Skill installation summary for 's' v2.0.0:", "install keeps its heading")
+}
