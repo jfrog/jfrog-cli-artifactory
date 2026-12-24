@@ -34,6 +34,9 @@ type PublishCommand struct {
 	skipScan            bool
 	autoDeleteOnFailure bool
 	buildConfiguration  *build.BuildConfiguration
+	// repoUnresolved is set when a virtual repository did not show its default deployment repository, so the
+	// repository that stores the file is known only after the upload.
+	repoUnresolved bool
 }
 
 func NewPublishCommand() *PublishCommand {
@@ -191,10 +194,14 @@ func (pc *PublishCommand) Run() error {
 		}
 	}
 
+	zipName := filepath.Base(zipPath)
+	if pc.repoUnresolved {
+		storedRepo = pc.storedRepoAfterUpload(slug, version, zipName)
+	}
+
 	log.Info("Upload complete. Attaching evidence...")
 	// The upload is flat, so the artifact keeps the zip's base name. Prebuilt zips
 	// use a different name than generated ones, so derive it instead of rebuilding it.
-	zipName := filepath.Base(zipPath)
 	pc.attachEvidence(slug, version, sha256Hex, fmt.Sprintf("%s/%s/%s/%s", storedRepo, slug, version, zipName))
 
 	// Post-publish Xray scan gate check
@@ -238,6 +245,7 @@ func (pc *PublishCommand) storageRepo() string {
 	repo, err := agentcommon.ResolveDeploymentRepo(sm, pc.repoKey)
 	switch {
 	case errors.Is(err, agentcommon.ErrNoDeploymentRepo):
+		pc.repoUnresolved = true
 		log.Warn(fmt.Sprintf("Could not find the default deployment repository of virtual repository '%s'. Either none is set, or you cannot see it (it is shown only to users with update permission). If none is set, the upload fails. Evidence and the Xray scan check may be skipped.", pc.repoKey))
 	case err != nil:
 		log.Debug(fmt.Sprintf("Could not read the settings of repository '%s': %s", pc.repoKey, err.Error()))
@@ -245,6 +253,25 @@ func (pc *PublishCommand) storageRepo() string {
 		log.Debug(fmt.Sprintf("Virtual repository '%s': the file is stored in '%s'.", pc.repoKey, repo))
 	}
 	return repo
+}
+
+// storedRepoAfterUpload finds the repository that holds the uploaded file, when the settings of the virtual repository
+// did not show it. The storage information of the file, read through the virtual repository, names the repository
+// that holds it. This lets the evidence and the Xray scan check use that repository, as they do for an admin.
+// When the lookup fails, it returns the given key and the checks behave as before.
+func (pc *PublishCommand) storedRepoAfterUpload(slug, version, zipName string) string {
+	serviceManager, err := utils.CreateServiceManager(pc.serverDetails, 3, 0, false)
+	if err != nil {
+		log.Debug("Could not create a service manager to find the repository of the file:", err.Error())
+		return pc.repoKey
+	}
+	info, err := serviceManager.FileInfo(fmt.Sprintf("%s/%s/%s/%s", pc.repoKey, slug, version, zipName))
+	if err != nil || info == nil || info.Repo == "" {
+		log.Debug(fmt.Sprintf("Could not find the repository that holds the file in '%s'.", pc.repoKey))
+		return pc.repoKey
+	}
+	log.Debug(fmt.Sprintf("Virtual repository '%s': the file is stored in '%s'.", pc.repoKey, info.Repo))
+	return info.Repo
 }
 
 // resolveMissingVersion handles the case where neither --version nor SKILL.md frontmatter

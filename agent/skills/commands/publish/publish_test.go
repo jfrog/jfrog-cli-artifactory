@@ -774,3 +774,43 @@ func TestUploadTriesAgainOnlyWhenItCanHelp(t *testing.T) {
 		})
 	}
 }
+
+// A user who cannot read the default deployment repository of a virtual repository still gets the Xray check on the
+// repository that holds the file: the storage information of the file names it.
+func TestStoredRepoAfterUpload(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{name: "the file is in a member repository", status: http.StatusOK, body: `{"repo":"skills-local"}`, want: "skills-local"},
+		{name: "no repository in the answer", status: http.StatusOK, body: `{}`, want: "skills-virtual"},
+		{name: "the lookup fails", status: http.StatusNotFound, body: `{}`, want: "skills-virtual"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var path string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path = r.URL.Path
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}).SetRepoKey("skills-virtual")
+
+			assert.Equal(t, tc.want, pc.storedRepoAfterUpload("skill", "1.0.0", "skill-1.0.0.zip"))
+			assert.Equal(t, "/artifactory/api/storage/skills-virtual/skill/1.0.0/skill-1.0.0.zip", path)
+		})
+	}
+}
+
+func TestStorageRepoMarksAnUnresolvedVirtualRepository(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"rclass":"virtual"}`)) // a user without update permission does not see the default
+	}))
+	defer srv.Close()
+	pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}).SetRepoKey("skills-virtual")
+
+	assert.Equal(t, "skills-virtual", pc.storageRepo())
+	assert.True(t, pc.repoUnresolved)
+}
