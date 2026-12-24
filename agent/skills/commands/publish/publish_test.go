@@ -3,12 +3,14 @@ package publish
 import (
 	"archive/zip"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -727,6 +729,48 @@ func TestCheckRepoClass(t *testing.T) {
 				assert.NoError(t, err)
 			}
 			assert.Equal(t, []string{"GET /artifactory/api/repositories/skills-repo"}, requests, "only the settings request, never an upload")
+		})
+	}
+}
+
+func TestIsRetryableUploadError(t *testing.T) {
+	assert.False(t, isRetryableUploadError(fmt.Errorf("server response: 403 Forbidden")))
+	assert.False(t, isRetryableUploadError(fmt.Errorf("server response: 404 Not Found")))
+	assert.False(t, isRetryableUploadError(fmt.Errorf("server response: 405 Method Not Allowed")))
+	assert.True(t, isRetryableUploadError(fmt.Errorf("server response: 429 Too Many Requests")))
+	assert.True(t, isRetryableUploadError(fmt.Errorf("server response: 503 Service Unavailable")))
+	assert.True(t, isRetryableUploadError(fmt.Errorf("connection reset by peer")), "no status: a network error")
+}
+
+// A failure that cannot pass is sent once. A server error is tried again, up to uploadRetries times.
+func TestUploadTriesAgainOnlyWhenItCanHelp(t *testing.T) {
+	zip := filepath.Join(t.TempDir(), "skill-1.0.0.zip")
+	require.NoError(t, os.WriteFile(zip, []byte("zip content"), 0o600))
+	for _, tc := range []struct {
+		name        string
+		status      int
+		wantUploads int
+	}{
+		{name: "403 is not repeated", status: http.StatusForbidden, wantUploads: 1},
+		{name: "405 is not repeated", status: http.StatusMethodNotAllowed, wantUploads: 1},
+		{name: "503 is repeated", status: http.StatusServiceUnavailable, wantUploads: 1 + uploadRetries},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uploads := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("X-Checksum-Deploy") != "true" {
+					uploads++
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"errors":[{"status":` + strconv.Itoa(tc.status) + `}]}`))
+			}))
+			defer srv.Close()
+			pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"})
+
+			_, err := pc.upload(zip, "skills-repo/skill/1.0.0/", false)
+
+			require.Error(t, err)
+			assert.Equal(t, tc.wantUploads, uploads)
 		})
 	}
 }

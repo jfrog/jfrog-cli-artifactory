@@ -3,6 +3,7 @@ package publish
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -352,8 +353,40 @@ func (pc *PublishCommand) resolveZip(slug, version string) (zipPath, zipTmpDir, 
 	})
 }
 
+// uploadRetries is the number of times a failed upload is tried again, after the first attempt.
+const uploadRetries = 3
+
+// upload sends the zip. A failure that cannot pass on a second try (a status below 500, except 429: no permission,
+// no such repository, a repository that refuses the file) is returned at once. jfrog-client-go retries every
+// failed upload, so the retries are done here, with the client set to none.
 func (pc *PublishCommand) upload(zipPath, target string, collectBuildInfo bool) (*content.ContentReader, error) {
-	serviceManager, err := utils.CreateUploadServiceManager(pc.serverDetails, 1, 3, 0, false, nil)
+	for attempt := 0; ; attempt++ {
+		reader, err := pc.uploadOnce(zipPath, target, collectBuildInfo)
+		if err == nil || attempt >= uploadRetries || !isRetryableUploadError(err) {
+			return reader, err
+		}
+		log.Warn(fmt.Sprintf("Upload failed (%s). Trying again (%d of %d).", firstLine(err.Error()), attempt+1, uploadRetries))
+	}
+}
+
+// isRetryableUploadError reports whether a second try can succeed: a server error, a rate limit, or a failure
+// without an HTTP status (such as a network error).
+func isRetryableUploadError(err error) bool {
+	status, ok := agentcommon.HTTPStatusOf(err)
+	if !ok {
+		return true
+	}
+	return status >= http.StatusInternalServerError || status == http.StatusTooManyRequests
+}
+
+// firstLine returns the text up to the first line break, so that a retry message does not repeat a JSON body.
+func firstLine(text string) string {
+	line, _, _ := strings.Cut(text, "\n")
+	return line
+}
+
+func (pc *PublishCommand) uploadOnce(zipPath, target string, collectBuildInfo bool) (*content.ContentReader, error) {
+	serviceManager, err := utils.CreateUploadServiceManager(pc.serverDetails, 1, 0, 0, false, nil)
 	if err != nil {
 		return nil, err
 	}

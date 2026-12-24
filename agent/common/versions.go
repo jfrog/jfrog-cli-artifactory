@@ -73,6 +73,12 @@ func PackageVersionExists(serverDetails *config.ServerDetails, repoKey, slug, ve
 	return false, fmt.Errorf("%w: %w", ErrVersionExistenceUnknown, err)
 }
 
+// HTTPStatusOf returns the HTTP status code of an error from jfrog-client-go. ok is false when the error holds no
+// status (for example, a network error).
+func HTTPStatusOf(err error) (status int, ok bool) {
+	return jfrogClientHTTPStatusCode(err)
+}
+
 // IsHTTPNotFound reports whether err is an HTTP 404 from jfrog-client-go (typed StatusCode or
 // errorutils.GenerateResponseError). Returns false when the status cannot be determined.
 func IsHTTPNotFound(err error) bool {
