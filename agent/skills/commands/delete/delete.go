@@ -112,11 +112,11 @@ func (dc *DeleteCommand) checkRepoClass() error {
 	case "remote":
 		return fmt.Errorf("cannot delete from remote repository '%s': a remote repository only caches skills from GitHub, and they cannot be deleted", dc.repoKey)
 	case "virtual":
-		hint := "Delete the skill from the local repository that holds it."
+		hint := "delete the skill from the local repository that holds it"
 		if len(members) > 0 {
-			hint = fmt.Sprintf("Delete the skill from the local repository that holds it (members of '%s': %s).", dc.repoKey, strings.Join(members, ", "))
+			hint = fmt.Sprintf("delete the skill from the local repository that holds it (members of '%s': %s)", dc.repoKey, strings.Join(members, ", "))
 		}
-		return fmt.Errorf("cannot delete through virtual repository '%s'. %s", dc.repoKey, hint)
+		return fmt.Errorf("cannot delete through virtual repository '%s': %s", dc.repoKey, hint)
 	}
 	return nil
 }

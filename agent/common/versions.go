@@ -74,7 +74,8 @@ func PackageVersionExists(serverDetails *config.ServerDetails, repoKey, slug, ve
 }
 
 // HTTPStatusOf returns the HTTP status code of an error from jfrog-client-go. ok is false when the error holds no
-// status (for example, a network error).
+// status (for example, a network error). It exports jfrogClientHTTPStatusCode, which stays private because it is the
+// stand-in for a typed error that jfrog-client-go does not export yet.
 func HTTPStatusOf(err error) (status int, ok bool) {
 	return jfrogClientHTTPStatusCode(err)
 }

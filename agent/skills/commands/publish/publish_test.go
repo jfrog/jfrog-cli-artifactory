@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -776,7 +777,7 @@ func TestUploadTriesAgainOnlyWhenItCanHelp(t *testing.T) {
 }
 
 // A user who cannot read the default deployment repository of a virtual repository still gets the Xray check on the
-// repository that holds the file: the storage information of the file names it.
+// repository that holds the file: an AQL search names it.
 func TestStoredRepoAfterUpload(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -784,14 +785,16 @@ func TestStoredRepoAfterUpload(t *testing.T) {
 		body   string
 		want   string
 	}{
-		{name: "the file is in a member repository", status: http.StatusOK, body: `{"repo":"skills-local"}`, want: "skills-local"},
-		{name: "no repository in the answer", status: http.StatusOK, body: `{}`, want: "skills-virtual"},
-		{name: "the lookup fails", status: http.StatusNotFound, body: `{}`, want: "skills-virtual"},
+		{name: "the file is in a member repository", status: http.StatusOK, body: `{"results":[{"repo":"skills-local"}]}`, want: "skills-local"},
+		{name: "no match", status: http.StatusOK, body: `{"results":[]}`, want: "skills-virtual"},
+		{name: "the search fails", status: http.StatusForbidden, body: `{}`, want: "skills-virtual"},
+		{name: "not JSON", status: http.StatusOK, body: `<html>`, want: "skills-virtual"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var path string
+			var query string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				path = r.URL.Path
+				body, _ := io.ReadAll(r.Body)
+				query = r.Method + " " + r.URL.Path + " " + string(body)
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			}))
@@ -799,9 +802,29 @@ func TestStoredRepoAfterUpload(t *testing.T) {
 			pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}).SetRepoKey("skills-virtual")
 
 			assert.Equal(t, tc.want, pc.storedRepoAfterUpload("skill", "1.0.0", "skill-1.0.0.zip"))
-			assert.Equal(t, "/artifactory/api/storage/skills-virtual/skill/1.0.0/skill-1.0.0.zip", path)
+			assert.Contains(t, query, "POST /artifactory/api/search/aql")
+			assert.Contains(t, query, `"name":"skill-1.0.0.zip"`)
+			assert.Contains(t, query, `"path":"skill/1.0.0"`)
 		})
 	}
+}
+
+// Only a virtual repository that hid its default deployment repository is searched after the upload.
+func TestResolveStoredRepoSearchesOnlyWhenUnresolved(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_, _ = w.Write([]byte(`{"results":[{"repo":"skills-local"}]}`))
+	}))
+	defer srv.Close()
+	pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}).SetRepoKey("skills-virtual")
+
+	assert.Equal(t, "skills-local", pc.resolveStoredRepo("skills-local", "skill", "1.0.0", "skill-1.0.0.zip"), "resolved before: no search")
+	assert.Equal(t, 0, requests)
+
+	pc.repoUnresolved = true
+	assert.Equal(t, "skills-local", pc.resolveStoredRepo("skills-virtual", "skill", "1.0.0", "skill-1.0.0.zip"))
+	assert.Equal(t, 1, requests)
 }
 
 func TestStorageRepoMarksAnUnresolvedVirtualRepository(t *testing.T) {

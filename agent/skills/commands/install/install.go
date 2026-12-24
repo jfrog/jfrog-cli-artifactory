@@ -453,7 +453,7 @@ func (ic *InstallCommand) tryVersionAsGitHubRef() (bool, error) {
 		return false, err
 	}
 	if allowed {
-		log.Warn(fmt.Sprintf("Skill '%s' has no local version '%s'. Using it as a tag or commit of GitHub source %s without asking, because %s.", ic.slug, ic.version, source, githubInstallReason()))
+		warnOptIn(fmt.Sprintf("Skill '%s' has no local version '%s'. Using it as a tag or commit of GitHub source %s", ic.slug, ic.version, source))
 	}
 	ic.source = source
 	return true, ic.prepareGitHubRef()
@@ -490,7 +490,7 @@ func (ic *InstallCommand) resolveWithoutFlags() error {
 	if len(sources) == 0 {
 		hint := ""
 		if common.RepoMayHoldGitHubSkills(ic.serverDetails, ic.repoKey) {
-			hint = ". If it is a GitHub skill, pass --source owner/repo"
+			hint = ", if it is a GitHub skill, pass --source owner/repo"
 		}
 		if listErr != nil {
 			return fmt.Errorf("failed to list versions: %w%s", listErr, hint)
@@ -505,7 +505,7 @@ func (ic *InstallCommand) resolveWithoutFlags() error {
 		return err
 	}
 	if ic.githubInstallAllowed() {
-		log.Warn(fmt.Sprintf("Skill '%s' has no local version in repository '%s'. Installing it from GitHub source %s without asking, because %s.", ic.slug, ic.repoKey, source, githubInstallReason()))
+		warnOptIn(fmt.Sprintf("Skill '%s' has no local version in repository '%s'. Installing it from GitHub source %s", ic.slug, ic.repoKey, source))
 	}
 	ic.source = source
 	return nil
@@ -521,6 +521,11 @@ func (ic *InstallCommand) cannotAsk() bool {
 // JFROG_SKILLS_DISABLE_QUIET_FAILURE, which controls the evidence check of local skills.
 func (ic *InstallCommand) githubInstallAllowed() bool {
 	return ic.allowGitHub || agentcommon.IsEnvTrue(common.EnvAllowGitHubInstall)
+}
+
+// warnOptIn warns that a GitHub skill is used without asking, and names the opt-in that allowed it.
+func warnOptIn(action string) {
+	log.Warn(fmt.Sprintf("%s without asking, because %s.", action, githubInstallReason()))
 }
 
 // githubInstallReason names the opt-in that allowed the install, for the log.

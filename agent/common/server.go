@@ -25,7 +25,7 @@ func GetServerDetails(commandContext *components.Context) (*config.ServerDetails
 	case serverID != "":
 		details, err = config.GetSpecificConfig(serverID, false, false)
 		if err != nil {
-			return nil, fmt.Errorf("server '%s' from %s is not configured. Use 'jf config add' or pass --server-id: %w", serverID, coreutils.ServerID, err)
+			return nil, fmt.Errorf("server '%s' from %s is not configured, use 'jf config add' or pass --server-id: %w", serverID, coreutils.ServerID, err)
 		}
 	default:
 		details, err = config.GetDefaultServerConf()
@@ -53,7 +53,7 @@ func GetServerDetailsByID(serverID string) (*config.ServerDetails, error) {
 	}
 	details, err := config.GetSpecificConfig(serverID, true, false)
 	if err != nil {
-		return nil, fmt.Errorf("no default server configured. Use 'jf config add' or provide --server-id: %w", err)
+		return nil, fmt.Errorf("server '%s' is not configured, or no default server is configured, use 'jf config add' or provide --server-id: %w", serverID, err)
 	}
 	if details == nil {
 		return nil, fmt.Errorf("no default server configured. Use 'jf config add' or provide --server-id")

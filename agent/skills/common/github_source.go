@@ -182,9 +182,12 @@ func classifyDownloadFailure(status int, body []byte, skill, repoKey, ref string
 		text = forbiddenText(skill, repoKey, msg, isHTMLBody(body))
 	case http.StatusNotFound:
 		kind = BlockNotFound
-		text = fmt.Sprintf("skill '%s' was not found at the requested source, tag or commit: %s", skill, msg)
+		text = fmt.Sprintf("skill '%s' was not found at the requested source, tag or commit", skill)
+		if msg != "" {
+			text += ": " + msg
+		}
 		if shortCommitPattern.MatchString(ref) {
-			text += ". A commit must be the full 40-character commit"
+			text += ", a commit must be the full 40-character commit"
 		}
 	case http.StatusBadRequest:
 		kind = BlockBadRequest
@@ -206,9 +209,13 @@ func classifyDownloadFailure(status int, body []byte, skill, repoKey, ref string
 // permission answer from Artifactory, so the text names the rate limit and does not print the page.
 func forbiddenText(skill, repoKey, msg string, htmlBody bool) string {
 	if htmlBody {
-		return fmt.Sprintf("the server refused the request to download '%s' from repository '%s' (403). It can be a rate limit: wait a minute and try again. If it stays, check your read permission", skill, repoKey)
+		return fmt.Sprintf("the server refused the request to download '%s' from repository '%s' (403), it can be a rate limit: wait a minute and try again, and if it stays, check your read permission", skill, repoKey)
 	}
-	return fmt.Sprintf("download of '%s' from repository '%s' was denied (403). You may lack read permission. %s", skill, repoKey, msg)
+	text := fmt.Sprintf("download of '%s' from repository '%s' was denied (403), you may lack read permission", skill, repoKey)
+	if msg != "" {
+		text += ": " + msg
+	}
+	return text
 }
 
 // SkillEntry is one list or search row, including GitHub metadata.
@@ -347,8 +354,12 @@ const ScopeNote = "Note: results show only local repositories and skills already
 // them, and a virtual repository can have a remote member. A local repository cannot. When a repository cannot be
 // read, the answer is true, so that a note or hint is never wrongly left out.
 func RepoMayHoldGitHubSkills(serverDetails *config.ServerDetails, repoKey string) bool {
-	class, members, ok := agentcommon.LookupRepoClass(serverDetails, repoKey)
-	if !ok {
+	serviceManager, err := utils.CreateServiceManager(serverDetails, 3, 0, false)
+	if err != nil {
+		return true
+	}
+	class, members, err := agentcommon.RepoClassAndMembers(serviceManager, repoKey)
+	if err != nil {
 		return true
 	}
 	switch class {
@@ -356,7 +367,7 @@ func RepoMayHoldGitHubSkills(serverDetails *config.ServerDetails, repoKey string
 		return false
 	case "virtual":
 		for _, member := range members {
-			if memberClass, _, memberOK := agentcommon.LookupRepoClass(serverDetails, member); !memberOK || memberClass == "remote" {
+			if memberClass, _, memberErr := agentcommon.RepoClassAndMembers(serviceManager, member); memberErr != nil || memberClass != "local" {
 				return true
 			}
 		}

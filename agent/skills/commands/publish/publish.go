@@ -1,6 +1,7 @@
 package publish
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -195,9 +196,7 @@ func (pc *PublishCommand) Run() error {
 	}
 
 	zipName := filepath.Base(zipPath)
-	if pc.repoUnresolved {
-		storedRepo = pc.storedRepoAfterUpload(slug, version, zipName)
-	}
+	storedRepo = pc.resolveStoredRepo(storedRepo, slug, version, zipName)
 
 	log.Info("Upload complete. Attaching evidence...")
 	// The upload is flat, so the artifact keeps the zip's base name. Prebuilt zips
@@ -228,7 +227,7 @@ func (pc *PublishCommand) Run() error {
 func (pc *PublishCommand) checkRepoClass() error {
 	class, _, ok := agentcommon.LookupRepoClass(pc.serverDetails, pc.repoKey)
 	if ok && class == "remote" {
-		return fmt.Errorf("cannot publish to remote repository '%s': a remote repository only caches skills from GitHub. Publish to a local repository, or to a virtual repository that has a default deployment repository", pc.repoKey)
+		return fmt.Errorf("cannot publish to remote repository '%s': a remote repository only caches skills from GitHub, publish to a local repository, or to a virtual repository that has a default deployment repository", pc.repoKey)
 	}
 	return nil
 }
@@ -255,23 +254,49 @@ func (pc *PublishCommand) storageRepo() string {
 	return repo
 }
 
-// storedRepoAfterUpload finds the repository that holds the uploaded file, when the settings of the virtual repository
-// did not show it. The storage information of the file, read through the virtual repository, names the repository
-// that holds it. This lets the evidence and the Xray scan check use that repository, as they do for an admin.
-// When the lookup fails, it returns the given key and the checks behave as before.
+// resolveStoredRepo returns the repository that holds the uploaded file. It is the given repository, unless a
+// virtual repository did not show its default deployment repository: then the server is asked after the upload.
+func (pc *PublishCommand) resolveStoredRepo(storedRepo, slug, version, zipName string) string {
+	if !pc.repoUnresolved {
+		return storedRepo
+	}
+	return pc.storedRepoAfterUpload(slug, version, zipName)
+}
+
+// storedRepoAfterUpload finds the repository that holds the uploaded file with an AQL search. The storage API does
+// not help here: read through a virtual repository, it names the virtual repository. The search names the member
+// repository, so the evidence and the Xray scan check use it, as they do for a user who sees the default
+// deployment repository. The newest match is the file just uploaded. When the search fails or finds nothing, it
+// returns the given key and the checks behave as before.
 func (pc *PublishCommand) storedRepoAfterUpload(slug, version, zipName string) string {
 	serviceManager, err := utils.CreateServiceManager(pc.serverDetails, 3, 0, false)
 	if err != nil {
 		log.Debug("Could not create a service manager to find the repository of the file:", err.Error())
 		return pc.repoKey
 	}
-	info, err := serviceManager.FileInfo(fmt.Sprintf("%s/%s/%s/%s", pc.repoKey, slug, version, zipName))
-	if err != nil || info == nil || info.Repo == "" {
+	name, nameErr := json.Marshal(zipName)
+	path, pathErr := json.Marshal(slug + "/" + version)
+	if nameErr != nil || pathErr != nil {
+		return pc.repoKey
+	}
+	query := fmt.Sprintf(`items.find({"name":%s,"path":%s}).include("repo").sort({"$desc":["created"]}).limit(1)`, name, path)
+	reader, err := serviceManager.Aql(query)
+	if err != nil {
+		log.Debug(fmt.Sprintf("Could not search for the repository that holds the file in '%s': %s", pc.repoKey, err.Error()))
+		return pc.repoKey
+	}
+	defer func() { _ = reader.Close() }() // read-side close: the answer is already read
+	var answer struct {
+		Results []struct {
+			Repo string `json:"repo"`
+		} `json:"results"`
+	}
+	if err := json.NewDecoder(reader).Decode(&answer); err != nil || len(answer.Results) == 0 || answer.Results[0].Repo == "" {
 		log.Debug(fmt.Sprintf("Could not find the repository that holds the file in '%s'.", pc.repoKey))
 		return pc.repoKey
 	}
-	log.Debug(fmt.Sprintf("Virtual repository '%s': the file is stored in '%s'.", pc.repoKey, info.Repo))
-	return info.Repo
+	log.Debug(fmt.Sprintf("Virtual repository '%s': the file is stored in '%s'.", pc.repoKey, answer.Results[0].Repo))
+	return answer.Results[0].Repo
 }
 
 // resolveMissingVersion handles the case where neither --version nor SKILL.md frontmatter
@@ -412,6 +437,7 @@ func firstLine(text string) string {
 	return line
 }
 
+// uploadOnce makes one upload attempt. The client retry is set to none, because upload decides which failures to repeat.
 func (pc *PublishCommand) uploadOnce(zipPath, target string, collectBuildInfo bool) (*content.ContentReader, error) {
 	serviceManager, err := utils.CreateUploadServiceManager(pc.serverDetails, 1, 0, 0, false, nil)
 	if err != nil {

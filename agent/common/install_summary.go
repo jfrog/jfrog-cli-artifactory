@@ -153,7 +153,7 @@ func PrintInstallSummaryWithCommit(entityLabel, slug, version, commit string, fr
 	return printRunSummary(summaryWording{
 		heading:    entityLabel + " installation summary",
 		tableTitle: "Installed",
-		emptyText:  "No " + strings.ToLower(entityLabel) + "s installed",
+		emptyText:  noEntitiesText(entityLabel, "installed"),
 	}, slug, version, commit, fromGitHub, results, format)
 }
 
@@ -164,14 +164,19 @@ func PrintUpdateSummaryWithCommit(entityLabel, slug, version, commit string, fro
 	wording := summaryWording{
 		heading:    entityLabel + " update summary",
 		tableTitle: "Updated",
-		emptyText:  "No " + strings.ToLower(entityLabel) + "s updated",
+		emptyText:  noEntitiesText(entityLabel, "updated"),
 	}
 	if dryRun {
 		wording.heading += " (dry run)"
 		wording.tableTitle = "Dry run"
-		wording.emptyText = "No " + strings.ToLower(entityLabel) + "s would be updated"
+		wording.emptyText = noEntitiesText(entityLabel, "would be updated")
 	}
 	return printRunSummary(wording, slug, version, commit, fromGitHub, results, format)
+}
+
+// noEntitiesText is the text of an empty summary table, for example "No skills installed".
+func noEntitiesText(entityLabel, outcome string) string {
+	return "No " + strings.ToLower(entityLabel) + "s " + outcome
 }
 
 // summaryWording holds the words of a summary that change between an install and an update.

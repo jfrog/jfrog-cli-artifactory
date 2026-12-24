@@ -479,7 +479,7 @@ func TestDownloadSkillFromSourceForbiddenHTMLIsARateLimit(t *testing.T) {
 }
 
 func TestClassifyDownloadFailureCommitHint(t *testing.T) {
-	const hint = "A commit must be the full 40-character commit"
+	const hint = "a commit must be the full 40-character commit"
 	body := []byte(`{"errors":[{"message":"Not found"}]}`)
 	for _, tc := range []struct {
 		ref      string
