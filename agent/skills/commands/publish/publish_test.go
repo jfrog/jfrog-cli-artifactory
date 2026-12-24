@@ -693,3 +693,40 @@ func TestStorageRepo(t *testing.T) {
 		})
 	}
 }
+
+// A remote repository cannot receive a skill. The check runs before any upload.
+func TestCheckRepoClass(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		wantErr bool
+	}{
+		{name: "remote repository", status: http.StatusOK, body: `{"rclass":"remote"}`, wantErr: true},
+		{name: "local repository", status: http.StatusOK, body: `{"rclass":"local"}`},
+		{name: "virtual repository", status: http.StatusOK, body: `{"rclass":"virtual","defaultDeploymentRepo":"skills-local"}`},
+		{name: "settings cannot be read", status: http.StatusForbidden, body: `{}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+			pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}).SetRepoKey("skills-repo")
+
+			err := pc.checkRepoClass()
+
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "cannot publish to remote repository 'skills-repo'")
+			} else {
+				assert.NoError(t, err)
+			}
+			assert.Equal(t, []string{"GET /artifactory/api/repositories/skills-repo"}, requests, "only the settings request, never an upload")
+		})
+	}
+}

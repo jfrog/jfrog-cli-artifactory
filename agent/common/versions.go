@@ -29,7 +29,11 @@ func DeleteVersion(serverDetails *config.ServerDetails, repoKey, slug, version s
 		return fmt.Errorf("failed to delete %s/%s/%s: %w", repoKey, slug, version, err)
 	}
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("failed to delete %s/%s/%s: HTTP %d — %s", repoKey, slug, version, resp.StatusCode, string(body))
+		detail := ""
+		if text := strings.TrimSpace(string(body)); text != "" {
+			detail = " — " + text
+		}
+		return fmt.Errorf("failed to delete %s/%s/%s: HTTP %d%s", repoKey, slug, version, resp.StatusCode, detail)
 	}
 	return nil
 }

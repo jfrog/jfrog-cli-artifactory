@@ -108,6 +108,10 @@ func (pc *PublishCommand) Run() error {
 		return err
 	}
 
+	if err := pc.checkRepoClass(); err != nil {
+		return err
+	}
+
 	version := pc.version
 	if version == "" {
 		version = meta.Version
@@ -211,6 +215,16 @@ func (pc *PublishCommand) Run() error {
 	return nil
 }
 
+// checkRepoClass fails before any upload when the repository is a remote repository: it only caches skills from
+// GitHub and cannot receive a file. When the class cannot be read, it does not block: the server answers the upload.
+func (pc *PublishCommand) checkRepoClass() error {
+	class, _, ok := agentcommon.LookupRepoClass(pc.serverDetails, pc.repoKey)
+	if ok && class == "remote" {
+		return fmt.Errorf("cannot publish to remote repository '%s': a remote repository only caches skills from GitHub. Publish to a local repository, or to a virtual repository that has a default deployment repository", pc.repoKey)
+	}
+	return nil
+}
+
 // storageRepo returns the repository that holds the published file: the default deployment repository of a
 // virtual repository, or the repository itself. When a virtual repository does not show its default deployment
 // repository, it warns that evidence and the Xray scan may be skipped, and returns the given key.
@@ -223,7 +237,7 @@ func (pc *PublishCommand) storageRepo() string {
 	repo, err := agentcommon.ResolveDeploymentRepo(sm, pc.repoKey)
 	switch {
 	case errors.Is(err, agentcommon.ErrNoDeploymentRepo):
-		log.Warn(fmt.Sprintf("Could not find the repository that stores files published to '%s'. A virtual repository shows its default deployment repository only to users with update permission. Evidence and the Xray scan check may be skipped.", pc.repoKey))
+		log.Warn(fmt.Sprintf("Could not find the default deployment repository of virtual repository '%s'. Either none is set, or you cannot see it (it is shown only to users with update permission). If none is set, the upload fails. Evidence and the Xray scan check may be skipped.", pc.repoKey))
 	case err != nil:
 		log.Debug(fmt.Sprintf("Could not read the settings of repository '%s': %s", pc.repoKey, err.Error()))
 	case repo != pc.repoKey:
