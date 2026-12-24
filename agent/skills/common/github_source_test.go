@@ -526,3 +526,26 @@ func TestListKeepsTheErrorOfAnExistingRepository(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "was not found on server")
 }
+
+func TestRepoMayHoldGitHubSkills(t *testing.T) {
+	settings := map[string]string{
+		"local-repo":  `{"rclass":"local"}`,
+		"remote-repo": `{"rclass":"remote"}`,
+		"virt-local":  `{"rclass":"virtual","repositories":["local-repo"]}`,
+		"virt-remote": `{"rclass":"virtual","repositories":["local-repo","remote-repo"]}`,
+	}
+	sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimPrefix(r.URL.Path, "/artifactory/api/repositories/")
+		body, found := settings[key]
+		if !found {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	})
+	assert.False(t, RepoMayHoldGitHubSkills(sd, "local-repo"))
+	assert.True(t, RepoMayHoldGitHubSkills(sd, "remote-repo"))
+	assert.False(t, RepoMayHoldGitHubSkills(sd, "virt-local"), "a virtual repository with local members only")
+	assert.True(t, RepoMayHoldGitHubSkills(sd, "virt-remote"))
+	assert.True(t, RepoMayHoldGitHubSkills(sd, "unreadable"), "settings that cannot be read: keep the note")
+}

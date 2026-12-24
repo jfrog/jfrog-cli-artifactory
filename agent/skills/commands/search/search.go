@@ -123,6 +123,9 @@ func (sc *SearchCommand) runSkillsAPISearch() error {
 				Commit:      item.Commit,
 			})
 		}
+		if len(items) == 0 && sc.offset > 0 && total > 0 {
+			log.Info(fmt.Sprintf("Repository '%s': --offset %d is past the last result (%d matches).", repo, sc.offset, total))
+		}
 		if total > sc.offset+len(items) {
 			log.Info(fmt.Sprintf("Repository '%s': showing %d of %d matches. Use --offset %d for the next page.", repo, len(items), total, sc.offset+len(items)))
 		} else if len(items) == limit {
@@ -136,8 +139,20 @@ func (sc *SearchCommand) runSkillsAPISearch() error {
 			sc.query, strings.Join(failedRepos, ", "), firstErr)
 	}
 
-	log.Info(common.ScopeNote)
+	if anyRepoMayHoldGitHubSkills(sc.serverDetails, repos) {
+		log.Info(common.ScopeNote)
+	}
 	return sc.printResults(results)
+}
+
+// anyRepoMayHoldGitHubSkills reports whether the scope note applies to at least one of the searched repositories.
+func anyRepoMayHoldGitHubSkills(serverDetails *config.ServerDetails, repos []string) bool {
+	for _, repo := range repos {
+		if common.RepoMayHoldGitHubSkills(serverDetails, repo) {
+			return true
+		}
+	}
+	return false
 }
 
 func (sc *SearchCommand) runPropSearch() error {

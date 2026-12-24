@@ -207,7 +207,9 @@ func (lc *ListCommand) listRepoSkills() error {
 	if lc.filter != "" && lc.limit > 0 && len(results) > lc.limit {
 		results = results[:lc.limit]
 	}
-	log.Info(common.ScopeNote)
+	if common.RepoMayHoldGitHubSkills(lc.serverDetails, lc.repoKey) {
+		log.Info(common.ScopeNote)
+	}
 	return lc.printRepoResults(results)
 }
 

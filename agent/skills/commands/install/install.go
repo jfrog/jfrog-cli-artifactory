@@ -441,16 +441,19 @@ func (ic *InstallCommand) tryVersionAsGitHubRef() (bool, error) {
 	if ic.cannotAsk() && !allowed {
 		return false, fmt.Errorf("skill '%s' has no local versions in repository '%s'. To use --version as a GitHub tag or commit, %s", ic.slug, ic.repoKey, githubInstallHint())
 	}
-	if allowed {
-		log.Warn(fmt.Sprintf("Skill '%s' has no local version '%s'. Using it as a tag or commit of GitHub source(s) %s without asking, because %s.", ic.slug, ic.version, strings.Join(sources, ", "), githubInstallReason()))
-	} else if err := ic.confirmVersionAsGitHubRef(sources); err != nil {
+	if !allowed {
 		// One known source is not enough: the user asked for a local version, so ask before the
 		// value is used as a GitHub tag or commit. With several sources, the user picks one.
-		return false, err
+		if err := ic.confirmVersionAsGitHubRef(sources); err != nil {
+			return false, err
+		}
 	}
 	source, err := ic.chooseSource(sources)
 	if err != nil {
 		return false, err
+	}
+	if allowed {
+		log.Warn(fmt.Sprintf("Skill '%s' has no local version '%s'. Using it as a tag or commit of GitHub source %s without asking, because %s.", ic.slug, ic.version, source, githubInstallReason()))
 	}
 	ic.source = source
 	return true, ic.prepareGitHubRef()
@@ -485,10 +488,14 @@ func (ic *InstallCommand) resolveWithoutFlags() error {
 		return err
 	}
 	if len(sources) == 0 {
-		if listErr != nil {
-			return fmt.Errorf("failed to list versions: %w. If it is a GitHub skill, pass --source owner/repo", listErr)
+		hint := ""
+		if common.RepoMayHoldGitHubSkills(ic.serverDetails, ic.repoKey) {
+			hint = ". If it is a GitHub skill, pass --source owner/repo"
 		}
-		return fmt.Errorf("skill '%s' was not found in JFrog repository '%s'. If it is a GitHub skill, pass --source owner/repo", ic.slug, ic.repoKey)
+		if listErr != nil {
+			return fmt.Errorf("failed to list versions: %w%s", listErr, hint)
+		}
+		return fmt.Errorf("skill '%s' was not found in JFrog repository '%s'%s", ic.slug, ic.repoKey, hint)
 	}
 	if err := ic.confirmKnownSources(sources); err != nil {
 		return err
@@ -496,6 +503,9 @@ func (ic *InstallCommand) resolveWithoutFlags() error {
 	source, err := ic.chooseSource(sources)
 	if err != nil {
 		return err
+	}
+	if ic.githubInstallAllowed() {
+		log.Warn(fmt.Sprintf("Skill '%s' has no local version in repository '%s'. Installing it from GitHub source %s without asking, because %s.", ic.slug, ic.repoKey, source, githubInstallReason()))
 	}
 	ic.source = source
 	return nil
@@ -530,8 +540,7 @@ func githubInstallHint() string {
 // that cannot ask (quiet or CI) fails.
 func (ic *InstallCommand) confirmKnownSources(sources []string) error {
 	if ic.githubInstallAllowed() {
-		log.Warn(fmt.Sprintf("Skill '%s' has no local version in repository '%s'. Installing it from GitHub source(s) %s without asking, because %s.", ic.slug, ic.repoKey, strings.Join(sources, ", "), githubInstallReason()))
-		return nil
+		return nil // the caller warns once a source is chosen
 	}
 	if ic.cannotAsk() {
 		return fmt.Errorf("skill '%s' is not a local skill in repository '%s', but it is known from GitHub source(s) %s: %s", ic.slug, ic.repoKey, strings.Join(sources, ", "), githubInstallHint())

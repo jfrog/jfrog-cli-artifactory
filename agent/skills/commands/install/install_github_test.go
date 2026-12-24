@@ -15,6 +15,7 @@ import (
 	agentcommon "github.com/jfrog/jfrog-cli-artifactory/agent/common"
 	"github.com/jfrog/jfrog-cli-artifactory/agent/skills/common"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
+	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -530,5 +531,51 @@ func writeBody(t *testing.T, w http.ResponseWriter, body []byte) {
 	t.Helper()
 	if _, err := w.Write(body); err != nil {
 		t.Errorf("write body: %v", err)
+	}
+}
+
+// The warning "without asking" names the chosen source. With several sources the command fails, so it must not
+// say that it installs the skill.
+func TestInstallGitHub_OptInWarningNamesTheChosenSource(t *testing.T) {
+	t.Setenv("JFROG_SKILLS_ALLOW_GITHUB_INSTALL", "")
+	twoSources := []map[string]any{
+		{"name": "find-skills", "version": labelA, "commit": commitA, "source": "a/one"},
+		{"name": "find-skills", "version": labelA, "commit": commitB, "source": "b/two"},
+	}
+	oneSource := []map[string]any{{"name": "find-skills", "version": labelA, "commit": commitA, "source": "a/one"}}
+	for _, tt := range []struct {
+		name        string
+		results     []map[string]any
+		version     string
+		wantWarning bool
+	}{
+		{name: "several sources, no version", results: twoSources},
+		{name: "several sources, with a version", results: twoSources, version: "v1.2.0"},
+		{name: "one source, no version", results: oneSource, wantWarning: true},
+		{name: "one source, with a version", results: oneSource, version: "v1.2.0", wantWarning: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logged := &bytes.Buffer{}
+			previous := log.GetLogger()
+			log.SetLogger(log.NewLogger(log.INFO, logged))
+			t.Cleanup(func() { log.SetLogger(previous) })
+			fake := &fakeSkillsServer{downloadCommit: commitA, downloadLabel: labelA, searchResults: tt.results}
+			ic := NewInstallCommand().SetServerDetails(fake.start(t)).SetRepoKey("skills").SetSlug("find-skills").
+				SetInstallPath(t.TempDir()).SetQuiet(true).SetAllowGitHubInstall(true)
+			if tt.version != "" {
+				ic.SetVersion(tt.version)
+			}
+
+			err := ic.Run()
+
+			if tt.wantWarning {
+				require.NoError(t, err)
+				assert.Contains(t, logged.String(), "GitHub source a/one without asking")
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "several GitHub sources")
+			assert.NotContains(t, logged.String(), "without asking")
+		})
 	}
 }

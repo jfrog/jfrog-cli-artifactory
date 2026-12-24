@@ -343,6 +343,28 @@ func cleanEntry(entry SkillEntry) SkillEntry {
 // ScopeNote tells the user which skills search and list cover.
 const ScopeNote = "Note: results show only local repositories and skills already cached in the remote. GitHub is not searched. To install a skill that is not listed, use --source owner/repo."
 
+// RepoMayHoldGitHubSkills reports whether skills from GitHub can be in the repository: a remote repository caches
+// them, and a virtual repository can have a remote member. A local repository cannot. When a repository cannot be
+// read, the answer is true, so that a note or hint is never wrongly left out.
+func RepoMayHoldGitHubSkills(serverDetails *config.ServerDetails, repoKey string) bool {
+	class, members, ok := agentcommon.LookupRepoClass(serverDetails, repoKey)
+	if !ok {
+		return true
+	}
+	switch class {
+	case "local":
+		return false
+	case "virtual":
+		for _, member := range members {
+			if memberClass, _, memberOK := agentcommon.LookupRepoClass(serverDetails, member); !memberOK || memberClass == "remote" {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+
 // IsFullCommit reports whether value is a full 40-character commit id.
 func IsFullCommit(value string) bool {
 	return commitPattern.MatchString(value)
