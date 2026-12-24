@@ -96,10 +96,10 @@ func searchServer(t *testing.T, class, results string, total int) *config.Server
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/artifactory/api/repositories/") {
-			_, _ = fmt.Fprintf(w, `{"rclass":%q}`, class)
+			writeBody(t, w, fmt.Sprintf(`{"rclass":%q}`, class))
 			return
 		}
-		_, _ = fmt.Fprintf(w, `{"results":%s,"total":%d}`, results, total)
+		writeBody(t, w, fmt.Sprintf(`{"results":%s,"total":%d}`, results, total))
 	}))
 	t.Cleanup(srv.Close)
 	return &config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}
@@ -138,5 +138,13 @@ func TestSearchScopeNoteOnlyWhereGitHubSkillsCanBe(t *testing.T) {
 		logged := runSearchCapturingLog(t, sc)
 
 		assert.Equal(t, tc.wantNote, strings.Contains(logged, "GitHub is not searched"), "class %s", tc.class)
+	}
+}
+
+// writeBody writes text to the response. A write error fails the test.
+func writeBody(t *testing.T, w http.ResponseWriter, body string) {
+	t.Helper()
+	if _, err := w.Write([]byte(body)); err != nil {
+		t.Errorf("write body: %v", err)
 	}
 }

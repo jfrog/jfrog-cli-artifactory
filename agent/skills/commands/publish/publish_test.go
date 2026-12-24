@@ -716,7 +716,7 @@ func TestCheckRepoClass(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests = append(requests, r.Method+" "+r.URL.Path)
 				w.WriteHeader(tt.status)
-				_, _ = w.Write([]byte(tt.body))
+				writeBody(t, w, tt.body)
 			}))
 			defer srv.Close()
 			pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}).SetRepoKey("skills-repo")
@@ -763,7 +763,7 @@ func TestUploadTriesAgainOnlyWhenItCanHelp(t *testing.T) {
 					uploads++
 				}
 				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(`{"errors":[{"status":` + strconv.Itoa(tc.status) + `}]}`))
+				writeBody(t, w, `{"errors":[{"status":`+strconv.Itoa(tc.status)+`}]}`)
 			}))
 			defer srv.Close()
 			pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"})
@@ -793,10 +793,13 @@ func TestStoredRepoAfterUpload(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var query string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				body, _ := io.ReadAll(r.Body)
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read request body: %v", err)
+				}
 				query = r.Method + " " + r.URL.Path + " " + string(body)
 				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(tc.body))
+				writeBody(t, w, tc.body)
 			}))
 			defer srv.Close()
 			pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}).SetRepoKey("skills-virtual")
@@ -814,7 +817,7 @@ func TestResolveStoredRepoSearchesOnlyWhenUnresolved(t *testing.T) {
 	requests := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
-		_, _ = w.Write([]byte(`{"results":[{"repo":"skills-local"}]}`))
+		writeBody(t, w, `{"results":[{"repo":"skills-local"}]}`)
 	}))
 	defer srv.Close()
 	pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}).SetRepoKey("skills-virtual")
@@ -829,11 +832,19 @@ func TestResolveStoredRepoSearchesOnlyWhenUnresolved(t *testing.T) {
 
 func TestStorageRepoMarksAnUnresolvedVirtualRepository(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"rclass":"virtual"}`)) // a user without update permission does not see the default
+		writeBody(t, w, `{"rclass":"virtual"}`) // a user without update permission does not see the default
 	}))
 	defer srv.Close()
 	pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}).SetRepoKey("skills-virtual")
 
 	assert.Equal(t, "skills-virtual", pc.storageRepo())
 	assert.True(t, pc.repoUnresolved)
+}
+
+// writeBody writes text to the response. A write error fails the test.
+func writeBody(t *testing.T, w http.ResponseWriter, body string) {
+	t.Helper()
+	if _, err := w.Write([]byte(body)); err != nil {
+		t.Errorf("write body: %v", err)
+	}
 }

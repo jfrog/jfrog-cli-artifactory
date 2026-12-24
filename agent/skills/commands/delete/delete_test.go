@@ -41,7 +41,7 @@ func repoServer(t *testing.T, settingsStatus int, settingsBody string, deleteSta
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/artifactory/api/repositories/"):
 			w.WriteHeader(settingsStatus)
-			_, _ = w.Write([]byte(settingsBody))
+			writeBody(t, w, settingsBody)
 		case r.Method == http.MethodDelete:
 			w.WriteHeader(deleteStatus)
 		default:
@@ -102,4 +102,12 @@ func TestDeleteCommand_UnreadableSettingsDoNotBlock(t *testing.T) {
 	assert.Contains(t, err.Error(), "HTTP 404")
 	assert.NotContains(t, err.Error(), "HTTP 404 —", "an empty body adds no dash")
 	assert.Equal(t, "DELETE /artifactory/skills-virtual/complain/1.0.0/", (*requests)[len(*requests)-1])
+}
+
+// writeBody writes text to the response. A write error fails the test.
+func writeBody(t *testing.T, w http.ResponseWriter, body string) {
+	t.Helper()
+	if _, err := w.Write([]byte(body)); err != nil {
+		t.Errorf("write body: %v", err)
+	}
 }

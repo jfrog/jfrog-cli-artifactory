@@ -118,7 +118,7 @@ func TestDownloadSkillFromSourceErrors(t *testing.T) {
 	} {
 		sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/artifactory/api/repositories/") {
-				_, _ = w.Write([]byte(`{"rclass":"remote"}`)) // the repository exists
+				writeBody(t, w, `{"rclass":"remote"}`) // the repository exists
 				return
 			}
 			w.WriteHeader(tc.status)
@@ -450,7 +450,7 @@ func TestNormalizeSource(t *testing.T) {
 func TestDownloadSkillFromSourceMissingRepository(t *testing.T) {
 	sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound) // the download and the repository settings both answer 404
-		_, _ = w.Write([]byte(`{"errors":[{"message":"Not found"}]}`))
+		writeBody(t, w, `{"errors":[{"message":"Not found"}]}`)
 	})
 
 	_, err := DownloadSkillFromSource(sd, "no-such-repo", GitHubSkillRequest{Source: "o/r", Skill: "s"}, t.TempDir())
@@ -467,11 +467,11 @@ func TestDownloadSkillFromSourceMissingRepositoryAnswering400(t *testing.T) {
 	sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/artifactory/api/repositories/") {
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"errors":[{"status":400,"message":"Bad Request"}]}`))
+			writeBody(t, w, `{"errors":[{"status":400,"message":"Bad Request"}]}`)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"errors":[{"message":"Not found"}]}`))
+		writeBody(t, w, `{"errors":[{"message":"Not found"}]}`)
 	})
 
 	_, err := DownloadSkillFromSource(sd, "no-such-repo", GitHubSkillRequest{Source: "o/r", Skill: "s"}, t.TempDir())
@@ -483,7 +483,7 @@ func TestDownloadSkillFromSourceMissingRepositoryAnswering400(t *testing.T) {
 func TestDownloadSkillFromSourceForbiddenHTMLIsARateLimit(t *testing.T) {
 	sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte("<html>\n<head><title>403 Forbidden</title></head>\n<body>nginx</body>\n</html>"))
+		writeBody(t, w, "<html>\n<head><title>403 Forbidden</title></head>\n<body>nginx</body>\n</html>")
 	})
 
 	_, err := DownloadSkillFromSource(sd, "skills", GitHubSkillRequest{Source: "o/r", Skill: "s"}, t.TempDir())
@@ -517,7 +517,7 @@ func TestClassifyDownloadFailureCommitHint(t *testing.T) {
 func TestListAndSearchExplainAMissingRepository(t *testing.T) {
 	sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"errors":[{"status":404,"message":"Not found"}]}`))
+		writeBody(t, w, `{"errors":[{"status":404,"message":"Not found"}]}`)
 	})
 
 	_, listErr := ListSkills(sd, "no-such-repo", 0, "")
@@ -533,7 +533,7 @@ func TestListAndSearchExplainAMissingRepository(t *testing.T) {
 func TestListKeepsTheErrorOfAnExistingRepository(t *testing.T) {
 	sd := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/artifactory/api/repositories/") {
-			_, _ = w.Write([]byte(`{"rclass":"local"}`))
+			writeBody(t, w, `{"rclass":"local"}`)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -559,11 +559,19 @@ func TestRepoMayHoldGitHubSkills(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		_, _ = w.Write([]byte(body))
+		writeBody(t, w, body)
 	})
 	assert.False(t, RepoMayHoldGitHubSkills(sd, "local-repo"))
 	assert.True(t, RepoMayHoldGitHubSkills(sd, "remote-repo"))
 	assert.False(t, RepoMayHoldGitHubSkills(sd, "virt-local"), "a virtual repository with local members only")
 	assert.True(t, RepoMayHoldGitHubSkills(sd, "virt-remote"))
 	assert.True(t, RepoMayHoldGitHubSkills(sd, "unreadable"), "settings that cannot be read: keep the note")
+}
+
+// writeBody writes text to the response. A write error fails the test.
+func writeBody(t *testing.T, w http.ResponseWriter, body string) {
+	t.Helper()
+	if _, err := w.Write([]byte(body)); err != nil {
+		t.Errorf("write body: %v", err)
+	}
 }
