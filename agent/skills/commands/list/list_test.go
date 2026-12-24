@@ -272,7 +272,7 @@ func TestListLocalSkills_EmptyDirectory(t *testing.T) {
 	cmd.SetAgentName("cursor").SetProjectDir(projectRoot)
 
 	require.NoError(t, cmd.Run())
-	assert.Contains(t, buf.String(), "No skills found")
+	assert.Contains(t, buf.String(), `No skills found for agent "cursor" in `)
 }
 
 func TestListLocalSkills_NonExistentDirectory(t *testing.T) {
@@ -423,10 +423,10 @@ func TestPrintResults_JSON(t *testing.T) {
 
 func TestPrintResults_Empty_Table(t *testing.T) {
 	buf := captureLog(t)
-	cmd := &ListCommand{}
+	cmd := &ListCommand{repoKey: "my-repo"}
 
 	require.NoError(t, cmd.printRepoResults([]repoListRow{}))
-	assert.Contains(t, buf.String(), "No skills found")
+	assert.Contains(t, buf.String(), `No skills found in repository "my-repo".`)
 }
 
 func TestPrintResults_Empty_JSON(t *testing.T) {
