@@ -2,23 +2,32 @@ package common
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	pluginsCommon "github.com/jfrog/jfrog-cli-core/v2/plugins/common"
 	"github.com/jfrog/jfrog-cli-core/v2/plugins/components"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
+	"github.com/jfrog/jfrog-cli-core/v2/utils/coreutils"
 	clientutils "github.com/jfrog/jfrog-client-go/utils"
 )
 
-// GetServerDetails returns ServerDetails from CLI flags when present, otherwise the default
-// configured server. The Artifactory URL is normalized to always end with /artifactory/.
+// GetServerDetails returns ServerDetails from CLI flags when present, otherwise the server named by the
+// JFROG_CLI_SERVER_ID environment variable, otherwise the default configured server.
+// The Artifactory URL is normalized to always end with /artifactory/.
 func GetServerDetails(commandContext *components.Context) (*config.ServerDetails, error) {
 	var details *config.ServerDetails
 	var err error
 
-	if hasServerConfigFlags(commandContext) {
+	switch serverID := os.Getenv(coreutils.ServerID); {
+	case hasServerConfigFlags(commandContext):
 		details, err = pluginsCommon.CreateArtifactoryDetailsByFlags(commandContext)
-	} else {
+	case serverID != "":
+		details, err = config.GetSpecificConfig(serverID, false, false)
+		if err != nil {
+			return nil, fmt.Errorf("server '%s' from %s is not configured, use 'jf config add' or pass --server-id: %w", serverID, coreutils.ServerID, err)
+		}
+	default:
 		details, err = config.GetDefaultServerConf()
 	}
 	if err != nil {
@@ -34,14 +43,20 @@ func GetServerDetails(commandContext *components.Context) (*config.ServerDetails
 	return details, nil
 }
 
-// GetServerDetailsByID returns ServerDetails for serverID, or the default configured server if
-// serverID is empty. Unlike GetServerDetails, it never inspects commandContext flags - callers
+// GetServerDetailsByID returns ServerDetails for serverID, or the server named by JFROG_CLI_SERVER_ID, or the
+// default configured server if both are empty. Unlike GetServerDetails, it never inspects commandContext flags - callers
 // that manually extract --server-id from raw arguments (e.g. SkipFlagParsing subcommands, where
 // urfave/cli parses none of jf's own flags) resolve it through this instead.
 func GetServerDetailsByID(serverID string) (*config.ServerDetails, error) {
+	if serverID == "" {
+		serverID = os.Getenv(coreutils.ServerID)
+	}
 	details, err := config.GetSpecificConfig(serverID, true, false)
-	if err != nil {
+	if err != nil && serverID == "" {
 		return nil, fmt.Errorf("no default server configured. Use 'jf config add' or provide --server-id: %w", err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("server '%s' is not configured, or no default server is configured, use 'jf config add' or provide --server-id: %w", serverID, err)
 	}
 	if details == nil {
 		return nil, fmt.Errorf("no default server configured. Use 'jf config add' or provide --server-id")

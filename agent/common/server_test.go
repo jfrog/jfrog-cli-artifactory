@@ -51,3 +51,75 @@ func TestGetServerDetails_NoConfiguredServer(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no default server configured")
 }
+
+func saveTestServers(t *testing.T, servers ...*config.ServerDetails) {
+	t.Helper()
+	require.NoError(t, config.SaveServersConf(servers))
+}
+
+func TestGetServerDetails_UsesServerIDFromEnv(t *testing.T) {
+	testutil.WithJfrogHome(t)
+	saveTestServers(t,
+		&config.ServerDetails{ServerId: "default-srv", ArtifactoryUrl: "https://default.example.com/artifactory/", IsDefault: true},
+		&config.ServerDetails{ServerId: "env-srv", ArtifactoryUrl: "https://env.example.com/artifactory/"},
+	)
+	t.Setenv("JFROG_CLI_SERVER_ID", "env-srv")
+
+	details, err := GetServerDetails(&components.Context{})
+	require.NoError(t, err)
+	assert.Equal(t, "env-srv", details.ServerId)
+	assert.Equal(t, "https://env.example.com/artifactory/", details.ArtifactoryUrl)
+}
+
+func TestGetServerDetails_EnvServerIDNotConfigured(t *testing.T) {
+	testutil.WithJfrogHome(t)
+	saveTestServers(t, &config.ServerDetails{ServerId: "default-srv", ArtifactoryUrl: "https://default.example.com/artifactory/", IsDefault: true})
+	t.Setenv("JFROG_CLI_SERVER_ID", "missing-srv")
+
+	_, err := GetServerDetails(&components.Context{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "missing-srv")
+	assert.Contains(t, err.Error(), "JFROG_CLI_SERVER_ID")
+}
+
+func TestGetServerDetails_DefaultServerWithoutEnv(t *testing.T) {
+	testutil.WithJfrogHome(t)
+	saveTestServers(t,
+		&config.ServerDetails{ServerId: "default-srv", ArtifactoryUrl: "https://default.example.com/artifactory/", IsDefault: true},
+		&config.ServerDetails{ServerId: "env-srv", ArtifactoryUrl: "https://env.example.com/artifactory/"},
+	)
+	t.Setenv("JFROG_CLI_SERVER_ID", "")
+
+	details, err := GetServerDetails(&components.Context{})
+	require.NoError(t, err)
+	assert.Equal(t, "default-srv", details.ServerId)
+}
+
+func TestGetServerDetailsByID_FallsBackToEnv(t *testing.T) {
+	testutil.WithJfrogHome(t)
+	saveTestServers(t,
+		&config.ServerDetails{ServerId: "default-srv", ArtifactoryUrl: "https://default.example.com/artifactory/", IsDefault: true},
+		&config.ServerDetails{ServerId: "env-srv", ArtifactoryUrl: "https://env.example.com/artifactory/"},
+	)
+	t.Setenv("JFROG_CLI_SERVER_ID", "env-srv")
+
+	fromEnv, err := GetServerDetailsByID("")
+	require.NoError(t, err)
+	assert.Equal(t, "env-srv", fromEnv.ServerId)
+
+	explicit, err := GetServerDetailsByID("default-srv")
+	require.NoError(t, err)
+	assert.Equal(t, "default-srv", explicit.ServerId, "an explicit server id wins over the environment variable")
+}
+
+// With no server id and no default server, the message names the missing default server, not a server with an empty name.
+func TestGetServerDetailsByID_NoServerIDNoDefault(t *testing.T) {
+	testutil.WithJfrogHome(t)
+	saveTestServers(t, &config.ServerDetails{ServerId: "other-srv", ArtifactoryUrl: "https://other.example.com/artifactory/"})
+	t.Setenv("JFROG_CLI_SERVER_ID", "")
+
+	_, err := GetServerDetailsByID("")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no default server configured")
+	assert.NotContains(t, err.Error(), "server ''")
+}

@@ -40,3 +40,44 @@ func TestGetSubCommands_DescriptionsAndArguments(t *testing.T) {
 	assert.Contains(t, del.Description, "Delete a specific skill version from Artifactory")
 	assert.Equal(t, "Skill slug to delete.", del.Arguments[0].Description)
 }
+
+func flagsOf(t *testing.T, name string) map[string]components.Flag {
+	t.Helper()
+	for _, cmd := range GetSubCommands() {
+		if cmd.Name == name {
+			flags := make(map[string]components.Flag, len(cmd.Flags))
+			for _, flag := range cmd.Flags {
+				flags[flag.GetName()] = flag
+			}
+			return flags
+		}
+	}
+	require.Fail(t, "command not found: "+name)
+	return nil
+}
+
+func TestDeleteVersionFlagIsMandatory(t *testing.T) {
+	version, ok := flagsOf(t, "delete")["version"].(components.StringFlag)
+	require.True(t, ok)
+	assert.True(t, version.IsMandatory(), "delete requires --version, so the help must not call it optional")
+}
+
+func TestInstallAndUpdateVersionHelpNamesGitHubRefs(t *testing.T) {
+	for _, name := range []string{"install", "update"} {
+		help := flagsOf(t, name)["version"].GetDescription()
+		assert.Contains(t, help, "tag", name)
+		assert.Contains(t, help, "commit", name)
+		assert.Contains(t, help, "label", name)
+	}
+}
+
+func TestFlagHelpHasNoManualDefaultThatRepeatsTheAutomaticOne(t *testing.T) {
+	// A bool flag prints "[Default: false]" by itself, so the description must not add a second default.
+	for _, name := range []string{"install", "update", "publish"} {
+		for flagName, flag := range flagsOf(t, name) {
+			if _, isBool := flag.(components.BoolFlag); isBool {
+				assert.NotContains(t, flag.GetDescription(), "[Default:", name+" --"+flagName)
+			}
+		}
+	}
+}

@@ -29,7 +29,11 @@ func DeleteVersion(serverDetails *config.ServerDetails, repoKey, slug, version s
 		return fmt.Errorf("failed to delete %s/%s/%s: %w", repoKey, slug, version, err)
 	}
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("failed to delete %s/%s/%s: HTTP %d — %s", repoKey, slug, version, resp.StatusCode, string(body))
+		detail := ""
+		if text := strings.TrimSpace(string(body)); text != "" {
+			detail = " — " + text
+		}
+		return fmt.Errorf("failed to delete %s/%s/%s: HTTP %d%s", repoKey, slug, version, resp.StatusCode, detail)
 	}
 	return nil
 }
@@ -67,6 +71,13 @@ func PackageVersionExists(serverDetails *config.ServerDetails, repoKey, slug, ve
 		return false, err
 	}
 	return false, fmt.Errorf("%w: %w", ErrVersionExistenceUnknown, err)
+}
+
+// HTTPStatusOf returns the HTTP status code of an error from jfrog-client-go. ok is false when the error holds no
+// status (for example, a network error). It exports jfrogClientHTTPStatusCode, which stays private because it is the
+// stand-in for a typed error that jfrog-client-go does not export yet.
+func HTTPStatusOf(err error) (status int, ok bool) {
+	return jfrogClientHTTPStatusCode(err)
 }
 
 // IsHTTPNotFound reports whether err is an HTTP 404 from jfrog-client-go (typed StatusCode or

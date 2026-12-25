@@ -46,28 +46,15 @@ func TestResolvePathInstallBase_NotPathMode(t *testing.T) {
 	assert.Empty(t, abs)
 }
 
-func TestResolvePathInstallBase_CreatesMissingDir(t *testing.T) {
-	missing := filepath.Join(t.TempDir(), "does-not-exist-yet")
+func TestResolvePathInstallBase_DoesNotCreateMissingDir(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "a", "b", "does-not-exist-yet")
 
 	abs, err := ResolvePathInstallBase(InstallFlagInput{PathInstallBase: missing})
 	require.NoError(t, err)
-	assert.NotEmpty(t, abs)
+	assert.Equal(t, missing, abs)
 
-	info, statErr := os.Stat(abs)
-	require.NoError(t, statErr)
-	assert.True(t, info.IsDir())
-}
-
-func TestResolvePathInstallBase_CreatesNestedMissingDirs(t *testing.T) {
-	nested := filepath.Join(t.TempDir(), "a", "b", "c")
-
-	abs, err := ResolvePathInstallBase(InstallFlagInput{PathInstallBase: nested})
-	require.NoError(t, err)
-	assert.NotEmpty(t, abs)
-
-	info, statErr := os.Stat(abs)
-	require.NoError(t, statErr)
-	assert.True(t, info.IsDir())
+	_, statErr := os.Stat(filepath.Join(missing, "..", ".."))
+	assert.True(t, os.IsNotExist(statErr), "the command must create the folder only when it installs")
 }
 
 func TestResolvePathInstallBase_RejectsExistingFile(t *testing.T) {
@@ -172,7 +159,7 @@ func TestValidateInstallFlags_PathModeOK(t *testing.T) {
 	assert.False(t, flags.IsGlobal)
 }
 
-func TestValidateInstallFlags_PathModeCreatesMissingDir(t *testing.T) {
+func TestValidateInstallFlags_PathModeAcceptsMissingDirWithoutCreatingIt(t *testing.T) {
 	missingPath := filepath.Join(t.TempDir(), "skills-target")
 	c := testutil.NewCLIContext()
 	c.AddStringFlag(InstallPathFlag, missingPath)
@@ -184,9 +171,7 @@ func TestValidateInstallFlags_PathModeCreatesMissingDir(t *testing.T) {
 	assert.True(t, flags.PathMode())
 	assert.Equal(t, wantAbs, flags.AbsoluteInstallBaseDir)
 
-	info, statErr := os.Stat(wantAbs)
-	require.NoError(t, statErr)
-	assert.True(t, info.IsDir())
+	assert.NoDirExists(t, wantAbs, "the folder is created when the skill is installed")
 }
 
 func TestValidateInstallFlags_SkillsHarnessProjectOK(t *testing.T) {

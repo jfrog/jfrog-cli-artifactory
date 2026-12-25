@@ -3,12 +3,15 @@ package publish
 import (
 	"archive/zip"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -691,5 +694,165 @@ func TestStorageRepo(t *testing.T) {
 			pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}).SetRepoKey("skills-virtual")
 			assert.Equal(t, tt.want, pc.storageRepo())
 		})
+	}
+}
+
+// A remote repository cannot receive a skill. The check runs before any upload.
+func TestCheckRepoClass(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		wantErr bool
+	}{
+		{name: "remote repository", status: http.StatusOK, body: `{"rclass":"remote"}`, wantErr: true},
+		{name: "local repository", status: http.StatusOK, body: `{"rclass":"local"}`},
+		{name: "virtual repository", status: http.StatusOK, body: `{"rclass":"virtual","defaultDeploymentRepo":"skills-local"}`},
+		{name: "settings cannot be read", status: http.StatusForbidden, body: `{}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				w.WriteHeader(tt.status)
+				writeBody(t, w, tt.body)
+			}))
+			defer srv.Close()
+			pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}).SetRepoKey("skills-repo")
+
+			err := pc.checkRepoClass()
+
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "cannot publish to remote repository 'skills-repo'")
+			} else {
+				assert.NoError(t, err)
+			}
+			assert.Equal(t, []string{"GET /artifactory/api/repositories/skills-repo"}, requests, "only the settings request, never an upload")
+		})
+	}
+}
+
+func TestIsRetryableUploadError(t *testing.T) {
+	assert.False(t, isRetryableUploadError(fmt.Errorf("server response: 403 Forbidden")))
+	assert.False(t, isRetryableUploadError(fmt.Errorf("server response: 404 Not Found")))
+	assert.False(t, isRetryableUploadError(fmt.Errorf("server response: 405 Method Not Allowed")))
+	assert.True(t, isRetryableUploadError(fmt.Errorf("server response: 429 Too Many Requests")))
+	assert.True(t, isRetryableUploadError(fmt.Errorf("server response: 503 Service Unavailable")))
+	assert.True(t, isRetryableUploadError(fmt.Errorf("connection reset by peer")), "no status: a network error")
+	assert.True(t, isRetryableUploadError(fmt.Errorf("Post \"https://x/y\": EOF")), "no status: the server closed the connection")
+	assert.False(t, isRetryableUploadError(fmt.Errorf("no default server configured")), "no status: an error of the CLI itself")
+}
+
+// A failure that cannot pass is sent once. A server error is tried again, up to uploadRetries times.
+func TestUploadTriesAgainOnlyWhenItCanHelp(t *testing.T) {
+	oldWait := uploadRetryWait
+	uploadRetryWait = func(int) time.Duration { return 0 }
+	defer func() { uploadRetryWait = oldWait }()
+	zip := filepath.Join(t.TempDir(), "skill-1.0.0.zip")
+	require.NoError(t, os.WriteFile(zip, []byte("zip content"), 0o600))
+	for _, tc := range []struct {
+		name        string
+		status      int
+		wantUploads int
+	}{
+		{name: "403 is not repeated", status: http.StatusForbidden, wantUploads: 1},
+		{name: "405 is not repeated", status: http.StatusMethodNotAllowed, wantUploads: 1},
+		{name: "503 is repeated", status: http.StatusServiceUnavailable, wantUploads: 1 + uploadRetries},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uploads := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("X-Checksum-Deploy") != "true" {
+					uploads++
+				}
+				// Read the body first: on Windows a server that answers before it reads the zip gives the client
+				// "connection forcibly closed" and no status.
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.WriteHeader(tc.status)
+				writeBody(t, w, `{"errors":[{"status":`+strconv.Itoa(tc.status)+`}]}`)
+			}))
+			defer srv.Close()
+			pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"})
+
+			_, err := pc.upload(zip, "skills-repo/skill/1.0.0/", false)
+
+			require.Error(t, err)
+			assert.Equal(t, tc.wantUploads, uploads)
+		})
+	}
+}
+
+// A user who cannot read the default deployment repository of a virtual repository still gets the Xray check on the
+// repository that holds the file: an AQL search names it.
+func TestStoredRepoAfterUpload(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{name: "the file is in a member repository", status: http.StatusOK, body: `{"results":[{"repo":"skills-local"}]}`, want: "skills-local"},
+		{name: "no match", status: http.StatusOK, body: `{"results":[]}`, want: "skills-virtual"},
+		{name: "the search fails", status: http.StatusForbidden, body: `{}`, want: "skills-virtual"},
+		{name: "not JSON", status: http.StatusOK, body: `<html>`, want: "skills-virtual"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var query string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read request body: %v", err)
+				}
+				query = r.Method + " " + r.URL.Path + " " + string(body)
+				w.WriteHeader(tc.status)
+				writeBody(t, w, tc.body)
+			}))
+			defer srv.Close()
+			pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}).SetRepoKey("skills-virtual")
+
+			assert.Equal(t, tc.want, pc.storedRepoAfterUpload("skill", "1.0.0", "skill-1.0.0.zip"))
+			assert.Contains(t, query, "POST /artifactory/api/search/aql")
+			assert.Contains(t, query, `"name":"skill-1.0.0.zip"`)
+			assert.Contains(t, query, `"path":"skill/1.0.0"`)
+		})
+	}
+}
+
+// Only a virtual repository that hid its default deployment repository is searched after the upload.
+func TestResolveStoredRepoSearchesOnlyWhenUnresolved(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		writeBody(t, w, `{"results":[{"repo":"skills-local"}]}`)
+	}))
+	defer srv.Close()
+	pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}).SetRepoKey("skills-virtual")
+
+	assert.Equal(t, "skills-local", pc.resolveStoredRepo("skills-local", "skill", "1.0.0", "skill-1.0.0.zip"), "resolved before: no search")
+	assert.Equal(t, 0, requests)
+
+	pc.repoUnresolved = true
+	assert.Equal(t, "skills-local", pc.resolveStoredRepo("skills-virtual", "skill", "1.0.0", "skill-1.0.0.zip"))
+	assert.Equal(t, 1, requests)
+}
+
+func TestStorageRepoMarksAnUnresolvedVirtualRepository(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeBody(t, w, `{"rclass":"virtual"}`) // a user without update permission does not see the default
+	}))
+	defer srv.Close()
+	pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}).SetRepoKey("skills-virtual")
+
+	assert.Equal(t, "skills-virtual", pc.storageRepo())
+	assert.True(t, pc.repoUnresolved)
+}
+
+// writeBody writes text to the response. A write error fails the test.
+func writeBody(t *testing.T, w http.ResponseWriter, body string) {
+	t.Helper()
+	if _, err := w.Write([]byte(body)); err != nil {
+		t.Errorf("write body: %v", err)
 	}
 }

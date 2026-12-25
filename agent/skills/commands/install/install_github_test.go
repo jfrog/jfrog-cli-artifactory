@@ -15,6 +15,7 @@ import (
 	agentcommon "github.com/jfrog/jfrog-cli-artifactory/agent/common"
 	"github.com/jfrog/jfrog-cli-artifactory/agent/skills/common"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
+	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -531,4 +532,76 @@ func writeBody(t *testing.T, w http.ResponseWriter, body []byte) {
 	if _, err := w.Write(body); err != nil {
 		t.Errorf("write body: %v", err)
 	}
+}
+
+// The warning "without asking" names the chosen source. With several sources the command fails, so it must not
+// say that it installs the skill.
+func TestInstallGitHub_OptInWarningNamesTheChosenSource(t *testing.T) {
+	t.Setenv("JFROG_SKILLS_ALLOW_GITHUB_INSTALL", "")
+	twoSources := []map[string]any{
+		{"name": "find-skills", "version": labelA, "commit": commitA, "source": "a/one"},
+		{"name": "find-skills", "version": labelA, "commit": commitB, "source": "b/two"},
+	}
+	oneSource := []map[string]any{{"name": "find-skills", "version": labelA, "commit": commitA, "source": "a/one"}}
+	for _, tt := range []struct {
+		name        string
+		results     []map[string]any
+		version     string
+		wantWarning bool
+	}{
+		{name: "several sources, no version", results: twoSources},
+		{name: "several sources, with a version", results: twoSources, version: "v1.2.0"},
+		{name: "one source, no version", results: oneSource, wantWarning: true},
+		{name: "one source, with a version", results: oneSource, version: "v1.2.0", wantWarning: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logged := &bytes.Buffer{}
+			previous := log.GetLogger()
+			log.SetLogger(log.NewLogger(log.INFO, logged))
+			t.Cleanup(func() { log.SetLogger(previous) })
+			fake := &fakeSkillsServer{downloadCommit: commitA, downloadLabel: labelA, searchResults: tt.results}
+			ic := NewInstallCommand().SetServerDetails(fake.start(t)).SetRepoKey("skills").SetSlug("find-skills").
+				SetInstallPath(t.TempDir()).SetQuiet(true).SetAllowGitHubInstall(true)
+			if tt.version != "" {
+				ic.SetVersion(tt.version)
+			}
+
+			err := ic.Run()
+
+			if tt.wantWarning {
+				require.NoError(t, err)
+				assert.Contains(t, logged.String(), "GitHub source a/one without asking")
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "several GitHub sources")
+			assert.NotContains(t, logged.String(), "without asking")
+		})
+	}
+}
+
+// A failed copy removes the folders that this install created, down to the topmost new one.
+func TestCopyToTarget_FailureRemovesCreatedFolders(t *testing.T) {
+	root := t.TempDir()
+	dest := filepath.Join(root, "new-base", "find-skills")
+	ic := &InstallCommand{slug: "find-skills"}
+
+	err := ic.copyToTarget(filepath.Join(root, "missing-unzip-dir"), common.AgentTarget{DestinationDir: dest})
+	require.Error(t, err)
+
+	assert.NoDirExists(t, filepath.Join(root, "new-base"))
+}
+
+// A failed copy keeps a folder that existed before the install.
+func TestCopyToTarget_FailureKeepsExistingFolder(t *testing.T) {
+	root := t.TempDir()
+	dest := filepath.Join(root, "find-skills")
+	require.NoError(t, os.MkdirAll(dest, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(dest, "NOTES.txt"), []byte("mine"), 0o600))
+	ic := &InstallCommand{slug: "find-skills"}
+
+	err := ic.copyToTarget(filepath.Join(root, "missing-unzip-dir"), common.AgentTarget{DestinationDir: dest})
+	require.Error(t, err)
+
+	assert.FileExists(t, filepath.Join(dest, "NOTES.txt"))
 }

@@ -46,6 +46,36 @@ func EnsureDestinationDir(dest string) error {
 	}
 }
 
+// EnsureDestinationDirTracked is EnsureDestinationDir that also returns the topmost directory it
+// created, or "" when dest already existed. A caller whose later steps fail can remove that
+// directory, so a failed command leaves no new folder behind.
+func EnsureDestinationDirTracked(dest string) (string, error) {
+	created := topmostMissingDir(dest)
+	if err := EnsureDestinationDir(dest); err != nil {
+		return "", err
+	}
+	return created, nil
+}
+
+// topmostMissingDir returns the first directory on the way to dest that does not exist, or ""
+// when dest exists or cannot be checked (then nothing is safe to remove).
+func topmostMissingDir(dest string) string {
+	missing := ""
+	for dir := filepath.Clean(dest); ; dir = filepath.Dir(dir) {
+		_, err := os.Stat(dir)
+		if err == nil {
+			return missing
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return ""
+		}
+		missing = dir
+		if filepath.Dir(dir) == dir {
+			return ""
+		}
+	}
+}
+
 // CopyFile copies the contents of src to dst, creating or truncating dst.
 func CopyFile(src, dst string) error {
 	// #nosec G304 -- src comes from a vetted unzip temp directory

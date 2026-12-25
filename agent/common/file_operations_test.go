@@ -114,3 +114,15 @@ func TestRemovePath(t *testing.T) {
 	_, err := os.Stat(target)
 	assert.True(t, os.IsNotExist(err))
 }
+
+func TestEnsureDestinationDirTracked(t *testing.T) {
+	root := t.TempDir()
+
+	created, err := EnsureDestinationDirTracked(filepath.Join(root, "a", "b", "c"))
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(root, "a"), created, "the topmost new folder is returned")
+
+	created, err = EnsureDestinationDirTracked(filepath.Join(root, "a", "b", "c"))
+	require.NoError(t, err)
+	assert.Empty(t, created, "an existing folder is not reported as created")
+}

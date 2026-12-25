@@ -1,11 +1,16 @@
 package publish
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jfrog/build-info-go/entities"
 	agentcommon "github.com/jfrog/jfrog-cli-artifactory/agent/common"
@@ -33,6 +38,9 @@ type PublishCommand struct {
 	skipScan            bool
 	autoDeleteOnFailure bool
 	buildConfiguration  *build.BuildConfiguration
+	// repoUnresolved is set when a virtual repository did not show its default deployment repository, so the
+	// repository that stores the file is known only after the upload.
+	repoUnresolved bool
 }
 
 func NewPublishCommand() *PublishCommand {
@@ -105,6 +113,10 @@ func (pc *PublishCommand) Run() error {
 
 	slug := meta.Name
 	if err := agentcommon.ValidateSlug(slug); err != nil {
+		return err
+	}
+
+	if err := pc.checkRepoClass(); err != nil {
 		return err
 	}
 
@@ -186,10 +198,12 @@ func (pc *PublishCommand) Run() error {
 		}
 	}
 
+	zipName := filepath.Base(zipPath)
+	storedRepo = pc.resolveStoredRepo(storedRepo, slug, version, zipName)
+
 	log.Info("Upload complete. Attaching evidence...")
 	// The upload is flat, so the artifact keeps the zip's base name. Prebuilt zips
 	// use a different name than generated ones, so derive it instead of rebuilding it.
-	zipName := filepath.Base(zipPath)
 	pc.attachEvidence(slug, version, sha256Hex, fmt.Sprintf("%s/%s/%s/%s", storedRepo, slug, version, zipName))
 
 	// Post-publish Xray scan gate check
@@ -211,6 +225,16 @@ func (pc *PublishCommand) Run() error {
 	return nil
 }
 
+// checkRepoClass fails before any upload when the repository is a remote repository: it only caches skills from
+// GitHub and cannot receive a file. When the class cannot be read, it does not block: the server answers the upload.
+func (pc *PublishCommand) checkRepoClass() error {
+	class, _, ok := agentcommon.LookupRepoClass(pc.serverDetails, pc.repoKey)
+	if ok && class == "remote" {
+		return fmt.Errorf("cannot publish to remote repository '%s': a remote repository only caches skills from GitHub, publish to a local repository, or to a virtual repository that has a default deployment repository", pc.repoKey)
+	}
+	return nil
+}
+
 // storageRepo returns the repository that holds the published file: the default deployment repository of a
 // virtual repository, or the repository itself. When a virtual repository does not show its default deployment
 // repository, it warns that evidence and the Xray scan may be skipped, and returns the given key.
@@ -223,13 +247,59 @@ func (pc *PublishCommand) storageRepo() string {
 	repo, err := agentcommon.ResolveDeploymentRepo(sm, pc.repoKey)
 	switch {
 	case errors.Is(err, agentcommon.ErrNoDeploymentRepo):
-		log.Warn(fmt.Sprintf("Could not find the repository that stores files published to '%s'. A virtual repository shows its default deployment repository only to users with update permission. Evidence and the Xray scan check may be skipped.", pc.repoKey))
+		pc.repoUnresolved = true
+		log.Warn(fmt.Sprintf("Could not find the default deployment repository of virtual repository '%s'. Either none is set, or you cannot see it (it is shown only to users with update permission). If none is set, the upload fails. Evidence and the Xray scan check may be skipped.", pc.repoKey))
 	case err != nil:
 		log.Debug(fmt.Sprintf("Could not read the settings of repository '%s': %s", pc.repoKey, err.Error()))
 	case repo != pc.repoKey:
 		log.Debug(fmt.Sprintf("Virtual repository '%s': the file is stored in '%s'.", pc.repoKey, repo))
 	}
 	return repo
+}
+
+// resolveStoredRepo returns the repository that holds the uploaded file. It is the given repository, unless a
+// virtual repository did not show its default deployment repository: then the server is asked after the upload.
+func (pc *PublishCommand) resolveStoredRepo(storedRepo, slug, version, zipName string) string {
+	if !pc.repoUnresolved {
+		return storedRepo
+	}
+	return pc.storedRepoAfterUpload(slug, version, zipName)
+}
+
+// storedRepoAfterUpload finds the repository that holds the uploaded file with an AQL search. The storage API does
+// not help here: read through a virtual repository, it names the virtual repository. The search names the member
+// repository, so the evidence and the Xray scan check use it, as they do for a user who sees the default
+// deployment repository. The newest match is the file just uploaded. When the search fails or finds nothing, it
+// returns the given key and the checks behave as before.
+func (pc *PublishCommand) storedRepoAfterUpload(slug, version, zipName string) string {
+	serviceManager, err := utils.CreateServiceManager(pc.serverDetails, 3, 0, false)
+	if err != nil {
+		log.Debug("Could not create a service manager to find the repository of the file:", err.Error())
+		return pc.repoKey
+	}
+	name, nameErr := json.Marshal(zipName)
+	path, pathErr := json.Marshal(slug + "/" + version)
+	if nameErr != nil || pathErr != nil {
+		return pc.repoKey
+	}
+	query := fmt.Sprintf(`items.find({"name":%s,"path":%s}).include("repo").sort({"$desc":["created"]}).limit(1)`, name, path)
+	reader, err := serviceManager.Aql(query)
+	if err != nil {
+		log.Debug(fmt.Sprintf("Could not search for the repository that holds the file in '%s': %s", pc.repoKey, err.Error()))
+		return pc.repoKey
+	}
+	defer func() { _ = reader.Close() }() // read-side close: the answer is already read
+	var answer struct {
+		Results []struct {
+			Repo string `json:"repo"`
+		} `json:"results"`
+	}
+	if err := json.NewDecoder(reader).Decode(&answer); err != nil || len(answer.Results) == 0 || answer.Results[0].Repo == "" {
+		log.Debug(fmt.Sprintf("Could not find the repository that holds the file in '%s'.", pc.repoKey))
+		return pc.repoKey
+	}
+	log.Debug(fmt.Sprintf("Virtual repository '%s': the file is stored in '%s'.", pc.repoKey, answer.Results[0].Repo))
+	return answer.Results[0].Repo
 }
 
 // resolveMissingVersion handles the case where neither --version nor SKILL.md frontmatter
@@ -338,8 +408,62 @@ func (pc *PublishCommand) resolveZip(slug, version string) (zipPath, zipTmpDir, 
 	})
 }
 
+// uploadRetries is the number of times a failed upload is tried again, after the first attempt.
+const uploadRetries = 3
+
+// uploadRetryWait is the wait before a retry: 1 s, 2 s, then 4 s. A test replaces it.
+var uploadRetryWait = func(attempt int) time.Duration { return time.Second << attempt }
+
+// upload sends the zip. A failure that cannot pass on a second try (a status below 500, except 429: no permission,
+// no such repository, a repository that refuses the file, or an error of the CLI itself) is returned at once.
+// jfrog-client-go retries every failed upload, so the retries are done here, with the client set to none.
 func (pc *PublishCommand) upload(zipPath, target string, collectBuildInfo bool) (*content.ContentReader, error) {
-	serviceManager, err := utils.CreateUploadServiceManager(pc.serverDetails, 1, 3, 0, false, nil)
+	for attempt := 0; ; attempt++ {
+		reader, err := pc.uploadOnce(zipPath, target, collectBuildInfo)
+		if err == nil || attempt >= uploadRetries || !isRetryableUploadError(err) {
+			return reader, err
+		}
+		log.Warn(fmt.Sprintf("Upload failed (%s). Trying again (%d of %d).", firstLine(err.Error()), attempt+1, uploadRetries))
+		time.Sleep(uploadRetryWait(attempt))
+	}
+}
+
+// isRetryableUploadError reports whether a second try can succeed: a server error, a rate limit, or a network
+// error. A failure without an HTTP status that is not a network error comes from the CLI itself, and it fails at once.
+func isRetryableUploadError(err error) bool {
+	if status, ok := agentcommon.HTTPStatusOf(err); ok {
+		return status >= http.StatusInternalServerError || status == http.StatusTooManyRequests
+	}
+	return isNetworkError(err)
+}
+
+// networkErrorTexts are parts of the text of a network error. jfrog-client-go can return the error as text only.
+var networkErrorTexts = []string{"connection reset", "connection refused", "connection aborted", "forcibly closed",
+	"broken pipe", "unexpected eof", "timeout", "timed out", "no such host", "tls handshake", "i/o"}
+
+func isNetworkError(err error) bool {
+	var netErr net.Error
+	if errors.As(err, &netErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	text := strings.ToLower(err.Error())
+	for _, part := range networkErrorTexts {
+		if strings.Contains(text, part) {
+			return true
+		}
+	}
+	return text == "eof" || strings.HasSuffix(text, ": eof")
+}
+
+// firstLine returns the text up to the first line break, so that a retry message does not repeat a JSON body.
+func firstLine(text string) string {
+	line, _, _ := strings.Cut(text, "\n")
+	return line
+}
+
+// uploadOnce makes one upload attempt. The client retry is set to none, because upload decides which failures to repeat.
+func (pc *PublishCommand) uploadOnce(zipPath, target string, collectBuildInfo bool) (*content.ContentReader, error) {
+	serviceManager, err := utils.CreateUploadServiceManager(pc.serverDetails, 1, 0, 0, false, nil)
 	if err != nil {
 		return nil, err
 	}

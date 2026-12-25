@@ -2,6 +2,7 @@ package delete
 
 import (
 	"fmt"
+	"strings"
 
 	agentcommon "github.com/jfrog/jfrog-cli-artifactory/agent/common"
 	"github.com/jfrog/jfrog-cli-artifactory/agent/skills/common"
@@ -61,6 +62,10 @@ func (dc *DeleteCommand) Run() error {
 		return fmt.Errorf("--version is required for delete")
 	}
 
+	if err := dc.checkRepoClass(); err != nil {
+		return err
+	}
+
 	deletePath := fmt.Sprintf("%s/%s/%s/", dc.repoKey, dc.slug, dc.version)
 
 	if dc.dryRun {
@@ -91,6 +96,28 @@ func (dc *DeleteCommand) Run() error {
 	}
 
 	log.Info(fmt.Sprintf("Skill '%s' v%s deleted from '%s'.", dc.slug, dc.version, dc.repoKey))
+	return nil
+}
+
+// checkRepoClass fails early, for a real run and for a dry run, when the repository cannot hold a skill that can be
+// deleted: a remote repository only caches skills from GitHub, and a virtual repository does not accept a delete.
+// When the class cannot be read (for example, the user cannot read the repository settings), it does not block:
+// the server answers the delete request.
+func (dc *DeleteCommand) checkRepoClass() error {
+	class, members, ok := agentcommon.LookupRepoClass(dc.serverDetails, dc.repoKey)
+	if !ok {
+		return nil
+	}
+	switch class {
+	case "remote":
+		return fmt.Errorf("cannot delete from remote repository '%s': a remote repository only caches skills from GitHub, and they cannot be deleted", dc.repoKey)
+	case "virtual":
+		hint := "delete the skill from the local repository that holds it"
+		if len(members) > 0 {
+			hint = fmt.Sprintf("delete the skill from the local repository that holds it (members of '%s': %s)", dc.repoKey, strings.Join(members, ", "))
+		}
+		return fmt.Errorf("cannot delete through virtual repository '%s': %s", dc.repoKey, hint)
+	}
 	return nil
 }
 

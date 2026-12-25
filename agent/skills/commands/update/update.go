@@ -111,7 +111,7 @@ func RunUpdate(c *components.Context) error {
 		// The JSON "commit" field holds one full commit. Several commits (several pins or sources) leave it empty.
 		commit = commits[0]
 	}
-	if err := agentcommon.PrintInstallSummaryWithCommit("Skill", slug, shownVersion, commit, fromGitHub, results, format); err != nil {
+	if err := agentcommon.PrintUpdateSummaryWithCommit("Skill", slug, shownVersion, commit, fromGitHub, dryRun, results, format); err != nil {
 		return err
 	}
 	// A dry run fails too when every target fails, as the real update does.
@@ -140,6 +140,13 @@ type updateRun struct {
 // updateGroup downloads the skill once for the group and updates its targets. It returns the summary
 // rows, the version to show, and the full commit of a GitHub skill (empty for a local skill).
 func (u *updateRun) updateGroup(group pinGroup) ([]agentcommon.SummaryRow, string, string, error) {
+	if group.source == "" {
+		// A local update lists the versions of the skill on the server. When no target has the skill, that
+		// request can only fail (a skill from GitHub has no local versions), so report "not installed" first.
+		if rows := notInstalledRows(group.targets); rows != nil {
+			return rows, "", "", nil
+		}
+	}
 	groupDir, err := os.MkdirTemp(u.tmpDir, "group-*")
 	if err != nil {
 		return nil, "", "", fmt.Errorf("failed to create temp dir: %w", err)
@@ -189,6 +196,23 @@ func (u *updateRun) updateGroup(group pinGroup) ([]agentcommon.SummaryRow, strin
 	return results, targetDisplay, commit, nil
 }
 
+// notInstalledRows returns one failed row for each target when the skill is installed in none of them. It returns
+// nil when at least one target has the skill, so the update goes on and each target gets its own result.
+func notInstalledRows(targets []common.AgentTarget) []agentcommon.SummaryRow {
+	if len(targets) == 0 {
+		return nil
+	}
+	rows := make([]agentcommon.SummaryRow, 0, len(targets))
+	for _, target := range targets {
+		if _, err := publish.ReadInstalledSkillVersion(target.DestinationDir); !errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		reason := fmt.Sprintf("skill not installed at %s; run 'jf agent skills install' first", target.DestinationDir)
+		rows = append(rows, summaryRowFor(target, agentcommon.SummaryStatusFailed, reason))
+	}
+	return rows
+}
+
 // anyGitHubGroup reports whether at least one group updates a GitHub skill.
 func anyGitHubGroup(groups []pinGroup) bool {
 	for _, group := range groups {
@@ -217,6 +241,10 @@ func (u *updateRun) resolveGroupVersion(group pinGroup, groupDir string) (versio
 	if group.source == "" {
 		version, err = common.ResolveSkillVersion(u.serverDetails, u.repoKey, u.slug, u.requestedVersion, u.quiet)
 		if err != nil {
+			if agentcommon.IsHTTPNotFound(err) || strings.Contains(err.Error(), "no versions available") {
+				// Only a skill without local versions hints at GitHub: other errors (network, permission, no such version) do not.
+				err = fmt.Errorf("%w: if the skill came from GitHub, its install manifest records no source, update it with --source owner/repo", err)
+			}
 			return "", "", "", err
 		}
 		u.cmd.SetVersion(version)
@@ -406,7 +434,9 @@ func (u *updateRun) runGroups(groups []pinGroup) (results []agentcommon.SummaryR
 			}
 			groupResults = failedRows(group.targets, groupErr)
 		} else {
-			displays = appendUnique(displays, display)
+			if display != "" {
+				displays = appendUnique(displays, display)
+			}
 			if commit != "" {
 				commits = appendUnique(commits, commit)
 			}

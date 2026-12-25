@@ -3,6 +3,8 @@ package update
 import (
 	"errors"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	agentcommon "github.com/jfrog/jfrog-cli-artifactory/agent/common"
 	"github.com/jfrog/jfrog-cli-artifactory/agent/skills/commands/install"
 	"github.com/jfrog/jfrog-cli-artifactory/agent/skills/common"
+	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -186,4 +189,44 @@ func TestSummaryVersion(t *testing.T) {
 			assert.Equal(t, tt.want, summaryVersion(tt.displays, tt.format))
 		})
 	}
+}
+
+func TestNotInstalledRows(t *testing.T) {
+	missing := common.AgentTarget{Agent: common.AgentSpec{Name: "cursor"}, Scope: common.ScopeProject, DestinationDir: filepath.Join(t.TempDir(), "missing")}
+	installed := common.AgentTarget{Agent: common.AgentSpec{Name: "claude"}, Scope: common.ScopeProject, DestinationDir: skillDir(t, "---\nname: web\nversion: 2.0.0\n---\n")}
+
+	rows := notInstalledRows([]common.AgentTarget{missing})
+	require.Len(t, rows, 1)
+	assert.Equal(t, agentcommon.SummaryStatusFailed, rows[0].Status)
+	assert.Contains(t, rows[0].Detail, "skill not installed at "+missing.DestinationDir)
+
+	assert.Nil(t, notInstalledRows([]common.AgentTarget{missing, installed}), "one installed target lets the update go on")
+	assert.Nil(t, notInstalledRows([]common.AgentTarget{installed}))
+}
+
+// A skill that is installed nowhere makes no request: a GitHub skill has no local versions, so the version list
+// would only answer 404 and hide the real reason.
+func TestUpdateGroupNotInstalledMakesNoServerCall(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	target := common.AgentTarget{Agent: common.AgentSpec{Name: "path"}, Scope: common.ScopePath, DestinationDir: filepath.Join(t.TempDir(), "tagged-skill")}
+	run := &updateRun{
+		cmd:           install.NewInstallCommand(),
+		serverDetails: &config.ServerDetails{ArtifactoryUrl: srv.URL + "/artifactory/"},
+		repoKey:       "skills-remote", slug: "tagged-skill", tmpDir: t.TempDir(),
+	}
+
+	rows, display, commit, err := run.updateGroup(pinGroup{targets: []common.AgentTarget{target}})
+
+	require.NoError(t, err)
+	assert.Equal(t, 0, requests)
+	assert.Empty(t, display)
+	assert.Empty(t, commit)
+	require.Len(t, rows, 1)
+	assert.Contains(t, rows[0].Detail, "skill not installed at")
+	assert.Error(t, finalError(rows), "every target failed, so the command fails")
 }

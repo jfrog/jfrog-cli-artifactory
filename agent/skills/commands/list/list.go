@@ -207,7 +207,9 @@ func (lc *ListCommand) listRepoSkills() error {
 	if lc.filter != "" && lc.limit > 0 && len(results) > lc.limit {
 		results = results[:lc.limit]
 	}
-	log.Info(common.ScopeNote)
+	if common.RepoMayHoldGitHubSkills(lc.serverDetails, lc.repoKey) {
+		log.Info(common.ScopeNote)
+	}
 	return lc.printRepoResults(results)
 }
 
@@ -322,7 +324,7 @@ func (lc *ListCommand) listLocalSkills() error {
 		results = results[:lc.limit]
 	}
 
-	return lc.printLocalResults(results)
+	return lc.printLocalResults(results, dir)
 }
 
 // checkUpdateStatusFromSemverComparison maps agentcommon.CompareSemver numeric result to a list STATUS value.
@@ -382,13 +384,13 @@ func (lc *ListCommand) printRepoResults(results []repoListRow) error {
 		return nil
 	}
 	if len(results) == 0 {
-		log.Info("No skills found.")
+		log.Info(fmt.Sprintf("No skills found in repository %q.", lc.repoKey))
 		return nil
 	}
 	return coreutils.PrintTableWrapWords(results, "Skills", "No skills found", false)
 }
 
-func (lc *ListCommand) printLocalResults(results []localListRow) error {
+func (lc *ListCommand) printLocalResults(results []localListRow, dir string) error {
 	if results == nil {
 		results = []localListRow{}
 	}
@@ -401,7 +403,7 @@ func (lc *ListCommand) printLocalResults(results []localListRow) error {
 		return nil
 	}
 	if len(results) == 0 {
-		log.Info("No skills found.")
+		log.Info(fmt.Sprintf("No skills found for agent %q in %s.", lc.agentName, dir))
 		return nil
 	}
 	return coreutils.PrintTableWrapWords(results, "Skills", "No skills found", false)

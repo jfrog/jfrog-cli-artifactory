@@ -2,9 +2,12 @@ package common
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/jfrog/jfrog-cli-core/v2/artifactory/utils"
+	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-client-go/artifactory"
 	"github.com/jfrog/jfrog-client-go/artifactory/services"
 	"github.com/jfrog/jfrog-client-go/utils/log"
@@ -19,6 +22,25 @@ func RepoClassAndMembers(serviceManager artifactory.ArtifactoryServicesManager, 
 		return "", nil, err
 	}
 	return strings.ToLower(details.Rclass), deploymentFirst(details.Repositories, details.DefaultDeploymentRepo), nil
+}
+
+// LookupRepoClass is RepoClassAndMembers for a server. ok is false when the settings cannot be read (for example, the
+// user may not read them). The caller then does not block: the server answers the real request.
+func LookupRepoClass(serverDetails *config.ServerDetails, repoKey string) (class string, members []string, ok bool) {
+	if serverDetails == nil {
+		return "", nil, false
+	}
+	serviceManager, err := utils.CreateServiceManager(serverDetails, 3, 0, false)
+	if err != nil {
+		log.Debug("Could not create a service manager to read the repository settings:", err.Error())
+		return "", nil, false
+	}
+	class, members, err = RepoClassAndMembers(serviceManager, repoKey)
+	if err != nil {
+		log.Debug(fmt.Sprintf("Could not read the settings of repository '%s': %s", repoKey, err.Error()))
+		return "", nil, false
+	}
+	return class, members, true
 }
 
 // deploymentFirst returns members with the deployment repository moved to the front.

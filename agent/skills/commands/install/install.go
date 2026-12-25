@@ -305,13 +305,31 @@ func (ic *InstallCommand) installToTarget(unzipDir string, target common.AgentTa
 }
 
 func (ic *InstallCommand) copyToTarget(unzipDir string, target common.AgentTarget) error {
-	if err := agentcommon.EnsureDestinationDir(target.DestinationDir); err != nil {
+	created, err := agentcommon.EnsureDestinationDirTracked(target.DestinationDir)
+	if err != nil {
 		return err
 	}
 	if err := agentcommon.CopyDir(unzipDir, target.DestinationDir); err != nil {
+		removeCreatedDir(created)
 		return err
 	}
-	return ic.writeSkillInfoManifest(target)
+	if err := ic.writeSkillInfoManifest(target); err != nil {
+		removeCreatedDir(created)
+		return err
+	}
+	return nil
+}
+
+// removeCreatedDir removes the folders that this install created, so a failed install leaves no
+// half-filled skill folder. The error of the install is the one to report, so a failed cleanup is
+// only logged.
+func removeCreatedDir(created string) {
+	if created == "" {
+		return
+	}
+	if err := os.RemoveAll(created); err != nil {
+		log.Warn(fmt.Sprintf("Could not remove the folder %s that the failed install created: %s", created, err.Error()))
+	}
 }
 
 // replaceTarget moves the old copy aside, installs the new one, and restores the old copy on failure.
@@ -441,16 +459,19 @@ func (ic *InstallCommand) tryVersionAsGitHubRef() (bool, error) {
 	if ic.cannotAsk() && !allowed {
 		return false, fmt.Errorf("skill '%s' has no local versions in repository '%s'. To use --version as a GitHub tag or commit, %s", ic.slug, ic.repoKey, githubInstallHint())
 	}
-	if allowed {
-		log.Warn(fmt.Sprintf("Skill '%s' has no local version '%s'. Using it as a tag or commit of GitHub source(s) %s without asking, because %s.", ic.slug, ic.version, strings.Join(sources, ", "), githubInstallReason()))
-	} else if err := ic.confirmVersionAsGitHubRef(sources); err != nil {
+	if !allowed {
 		// One known source is not enough: the user asked for a local version, so ask before the
 		// value is used as a GitHub tag or commit. With several sources, the user picks one.
-		return false, err
+		if err := ic.confirmVersionAsGitHubRef(sources); err != nil {
+			return false, err
+		}
 	}
 	source, err := ic.chooseSource(sources)
 	if err != nil {
 		return false, err
+	}
+	if allowed {
+		warnOptIn(fmt.Sprintf("Skill '%s' has no local version '%s'. Using it as a tag or commit of GitHub source %s", ic.slug, ic.version, source))
 	}
 	ic.source = source
 	return true, ic.prepareGitHubRef()
@@ -485,10 +506,14 @@ func (ic *InstallCommand) resolveWithoutFlags() error {
 		return err
 	}
 	if len(sources) == 0 {
-		if listErr != nil {
-			return fmt.Errorf("failed to list versions: %w. If it is a GitHub skill, pass --source owner/repo", listErr)
+		hint := ""
+		if common.RepoMayHoldGitHubSkills(ic.serverDetails, ic.repoKey) {
+			hint = ", if it is a GitHub skill, pass --source owner/repo"
 		}
-		return fmt.Errorf("skill '%s' was not found in JFrog repository '%s'. If it is a GitHub skill, pass --source owner/repo", ic.slug, ic.repoKey)
+		if listErr != nil {
+			return fmt.Errorf("failed to list versions: %w%s", listErr, hint)
+		}
+		return fmt.Errorf("skill '%s' was not found in JFrog repository '%s'%s", ic.slug, ic.repoKey, hint)
 	}
 	if err := ic.confirmKnownSources(sources); err != nil {
 		return err
@@ -496,6 +521,9 @@ func (ic *InstallCommand) resolveWithoutFlags() error {
 	source, err := ic.chooseSource(sources)
 	if err != nil {
 		return err
+	}
+	if ic.githubInstallAllowed() {
+		warnOptIn(fmt.Sprintf("Skill '%s' has no local version in repository '%s'. Installing it from GitHub source %s", ic.slug, ic.repoKey, source))
 	}
 	ic.source = source
 	return nil
@@ -511,6 +539,11 @@ func (ic *InstallCommand) cannotAsk() bool {
 // JFROG_SKILLS_DISABLE_QUIET_FAILURE, which controls the evidence check of local skills.
 func (ic *InstallCommand) githubInstallAllowed() bool {
 	return ic.allowGitHub || agentcommon.IsEnvTrue(common.EnvAllowGitHubInstall)
+}
+
+// warnOptIn warns that a GitHub skill is used without asking, and names the opt-in that allowed it.
+func warnOptIn(action string) {
+	log.Warn(fmt.Sprintf("%s without asking, because %s.", action, githubInstallReason()))
 }
 
 // githubInstallReason names the opt-in that allowed the install, for the log.
@@ -530,8 +563,7 @@ func githubInstallHint() string {
 // that cannot ask (quiet or CI) fails.
 func (ic *InstallCommand) confirmKnownSources(sources []string) error {
 	if ic.githubInstallAllowed() {
-		log.Warn(fmt.Sprintf("Skill '%s' has no local version in repository '%s'. Installing it from GitHub source(s) %s without asking, because %s.", ic.slug, ic.repoKey, strings.Join(sources, ", "), githubInstallReason()))
-		return nil
+		return nil // the caller warns once a source is chosen
 	}
 	if ic.cannotAsk() {
 		return fmt.Errorf("skill '%s' is not a local skill in repository '%s', but it is known from GitHub source(s) %s: %s", ic.slug, ic.repoKey, strings.Join(sources, ", "), githubInstallHint())

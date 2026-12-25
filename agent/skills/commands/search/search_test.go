@@ -1,10 +1,18 @@
 package search
 
 import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	agentcommon "github.com/jfrog/jfrog-cli-artifactory/agent/common"
 	"github.com/jfrog/jfrog-cli-core/v2/plugins/components"
+	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
+	"github.com/jfrog/jfrog-client-go/utils/log"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -79,5 +87,64 @@ func TestRunSearchRejectsTypedZeroOffsetWithProp(t *testing.T) {
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "cannot be used with --prop")
 		})
+	}
+}
+
+// searchServer answers the repository settings with class and every search with one page: results (a JSON array)
+// and total.
+func searchServer(t *testing.T, class, results string, total int) *config.ServerDetails {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/artifactory/api/repositories/") {
+			writeBody(t, w, fmt.Sprintf(`{"rclass":%q}`, class))
+			return
+		}
+		writeBody(t, w, fmt.Sprintf(`{"results":%s,"total":%d}`, results, total))
+	}))
+	t.Cleanup(srv.Close)
+	return &config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}
+}
+
+func runSearchCapturingLog(t *testing.T, sc *SearchCommand) string {
+	t.Helper()
+	logged := &bytes.Buffer{}
+	previous := log.GetLogger()
+	log.SetLogger(log.NewLogger(log.INFO, logged))
+	t.Cleanup(func() { log.SetLogger(previous) })
+	require.NoError(t, sc.Run())
+	return logged.String()
+}
+
+func TestSearchOffsetPastTheLastResultSaysSo(t *testing.T) {
+	sd := searchServer(t, "remote", `[]`, 5)
+	sc := (&SearchCommand{}).SetServerDetails(sd).SetRepoKey("skills-remote").SetQuery("skill").SetLimit(1).SetOffset(100).SetFormat("table")
+
+	logged := runSearchCapturingLog(t, sc)
+
+	assert.Contains(t, logged, "--offset 100 is past the last result (5 matches)")
+}
+
+func TestSearchScopeNoteOnlyWhereGitHubSkillsCanBe(t *testing.T) {
+	for _, tc := range []struct {
+		class    string
+		wantNote bool
+	}{
+		{class: "local", wantNote: false},
+		{class: "remote", wantNote: true},
+	} {
+		sd := searchServer(t, tc.class, `[{"name":"skill-a","version":"1.0.0"}]`, 1)
+		sc := (&SearchCommand{}).SetServerDetails(sd).SetRepoKey("skills-repo").SetQuery("skill").SetFormat("table")
+
+		logged := runSearchCapturingLog(t, sc)
+
+		assert.Equal(t, tc.wantNote, strings.Contains(logged, "GitHub is not searched"), "class %s", tc.class)
+	}
+}
+
+// writeBody writes text to the response. A write error fails the test.
+func writeBody(t *testing.T, w http.ResponseWriter, body string) {
+	t.Helper()
+	if _, err := w.Write([]byte(body)); err != nil {
+		t.Errorf("write body: %v", err)
 	}
 }
