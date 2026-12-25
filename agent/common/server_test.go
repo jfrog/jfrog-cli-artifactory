@@ -111,3 +111,15 @@ func TestGetServerDetailsByID_FallsBackToEnv(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "default-srv", explicit.ServerId, "an explicit server id wins over the environment variable")
 }
+
+// With no server id and no default server, the message names the missing default server, not a server with an empty name.
+func TestGetServerDetailsByID_NoServerIDNoDefault(t *testing.T) {
+	testutil.WithJfrogHome(t)
+	saveTestServers(t, &config.ServerDetails{ServerId: "other-srv", ArtifactoryUrl: "https://other.example.com/artifactory/"})
+	t.Setenv("JFROG_CLI_SERVER_ID", "")
+
+	_, err := GetServerDetailsByID("")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no default server configured")
+	assert.NotContains(t, err.Error(), "server ''")
+}

@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jfrog/build-info-go/entities"
 	agentcommon "github.com/jfrog/jfrog-cli-artifactory/agent/common"
@@ -408,9 +411,12 @@ func (pc *PublishCommand) resolveZip(slug, version string) (zipPath, zipTmpDir, 
 // uploadRetries is the number of times a failed upload is tried again, after the first attempt.
 const uploadRetries = 3
 
+// uploadRetryWait is the wait before a retry: 1 s, 2 s, then 4 s. A test replaces it.
+var uploadRetryWait = func(attempt int) time.Duration { return time.Second << attempt }
+
 // upload sends the zip. A failure that cannot pass on a second try (a status below 500, except 429: no permission,
-// no such repository, a repository that refuses the file) is returned at once. jfrog-client-go retries every
-// failed upload, so the retries are done here, with the client set to none.
+// no such repository, a repository that refuses the file, or an error of the CLI itself) is returned at once.
+// jfrog-client-go retries every failed upload, so the retries are done here, with the client set to none.
 func (pc *PublishCommand) upload(zipPath, target string, collectBuildInfo bool) (*content.ContentReader, error) {
 	for attempt := 0; ; attempt++ {
 		reader, err := pc.uploadOnce(zipPath, target, collectBuildInfo)
@@ -418,17 +424,35 @@ func (pc *PublishCommand) upload(zipPath, target string, collectBuildInfo bool) 
 			return reader, err
 		}
 		log.Warn(fmt.Sprintf("Upload failed (%s). Trying again (%d of %d).", firstLine(err.Error()), attempt+1, uploadRetries))
+		time.Sleep(uploadRetryWait(attempt))
 	}
 }
 
-// isRetryableUploadError reports whether a second try can succeed: a server error, a rate limit, or a failure
-// without an HTTP status (such as a network error).
+// isRetryableUploadError reports whether a second try can succeed: a server error, a rate limit, or a network
+// error. A failure without an HTTP status that is not a network error comes from the CLI itself, and it fails at once.
 func isRetryableUploadError(err error) bool {
-	status, ok := agentcommon.HTTPStatusOf(err)
-	if !ok {
+	if status, ok := agentcommon.HTTPStatusOf(err); ok {
+		return status >= http.StatusInternalServerError || status == http.StatusTooManyRequests
+	}
+	return isNetworkError(err)
+}
+
+// networkErrorTexts are parts of the text of a network error. jfrog-client-go can return the error as text only.
+var networkErrorTexts = []string{"connection reset", "connection refused", "connection aborted", "forcibly closed",
+	"broken pipe", "unexpected eof", "timeout", "timed out", "no such host", "tls handshake", "i/o"}
+
+func isNetworkError(err error) bool {
+	var netErr net.Error
+	if errors.As(err, &netErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
-	return status >= http.StatusInternalServerError || status == http.StatusTooManyRequests
+	text := strings.ToLower(err.Error())
+	for _, part := range networkErrorTexts {
+		if strings.Contains(text, part) {
+			return true
+		}
+	}
+	return text == "eof" || strings.HasSuffix(text, ": eof")
 }
 
 // firstLine returns the text up to the first line break, so that a retry message does not repeat a JSON body.

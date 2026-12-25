@@ -741,10 +741,15 @@ func TestIsRetryableUploadError(t *testing.T) {
 	assert.True(t, isRetryableUploadError(fmt.Errorf("server response: 429 Too Many Requests")))
 	assert.True(t, isRetryableUploadError(fmt.Errorf("server response: 503 Service Unavailable")))
 	assert.True(t, isRetryableUploadError(fmt.Errorf("connection reset by peer")), "no status: a network error")
+	assert.True(t, isRetryableUploadError(fmt.Errorf("Post \"https://x/y\": EOF")), "no status: the server closed the connection")
+	assert.False(t, isRetryableUploadError(fmt.Errorf("no default server configured")), "no status: an error of the CLI itself")
 }
 
 // A failure that cannot pass is sent once. A server error is tried again, up to uploadRetries times.
 func TestUploadTriesAgainOnlyWhenItCanHelp(t *testing.T) {
+	oldWait := uploadRetryWait
+	uploadRetryWait = func(int) time.Duration { return 0 }
+	defer func() { uploadRetryWait = oldWait }()
 	zip := filepath.Join(t.TempDir(), "skill-1.0.0.zip")
 	require.NoError(t, os.WriteFile(zip, []byte("zip content"), 0o600))
 	for _, tc := range []struct {
@@ -762,6 +767,9 @@ func TestUploadTriesAgainOnlyWhenItCanHelp(t *testing.T) {
 				if r.Header.Get("X-Checksum-Deploy") != "true" {
 					uploads++
 				}
+				// Read the body first: on Windows a server that answers before it reads the zip gives the client
+				// "connection forcibly closed" and no status.
+				_, _ = io.Copy(io.Discard, r.Body)
 				w.WriteHeader(tc.status)
 				writeBody(t, w, `{"errors":[{"status":`+strconv.Itoa(tc.status)+`}]}`)
 			}))
