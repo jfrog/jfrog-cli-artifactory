@@ -305,7 +305,7 @@ func (pc *PoetryCommand) SetPypiRepoUrlWithCredentials() error {
 			return RunPoetryConfig(publishUrl, username, password, pc.repository)
 		}
 		// For install/other commands, configure Poetry TOML and add to pyproject.toml
-		return ConfigPoetryRepo(publishUrl, sourceUrl, username, password, pc.repository)
+		return configPoetryRepo(publishUrl, sourceUrl, username, password, pc.repository)
 	}
 	return nil
 }
@@ -328,9 +328,15 @@ func poetryRepoUrls(rtUrl *url.URL) (sourceUrl, publishUrl string) {
 	return
 }
 
-// ConfigPoetryRepo registers the repository and its credentials in the Poetry config (using publishUrl),
+// ConfigPoetryRepo registers url in the Poetry config and as a [tool.poetry.source] in pyproject.toml,
+// then runs `poetry update`. Pass the resolution URL (.../api/pypi/<repo>/simple).
+func ConfigPoetryRepo(url, username, password, configRepoName string) error {
+	return configPoetryRepo(url, url, username, password, configRepoName)
+}
+
+// configPoetryRepo registers the repository and its credentials in the Poetry config (using publishUrl),
 // adds it as a [tool.poetry.source] to pyproject.toml (using sourceUrl), and runs `poetry update`.
-func ConfigPoetryRepo(publishUrl, sourceUrl, username, password, configRepoName string) error {
+func configPoetryRepo(publishUrl, sourceUrl, username, password, configRepoName string) error {
 	err := RunPoetryConfig(publishUrl, username, password, configRepoName)
 	if err != nil {
 		return err
