@@ -2,7 +2,6 @@ package python
 
 import (
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
@@ -35,76 +34,106 @@ func initPoetryTest(t *testing.T) (string, func()) {
 	return poetryProjectPath, cleanUp
 }
 
-func TestSetPypiRepoUrlWithCredentials_URLTransformation(t *testing.T) {
+func TestPoetryRepoUrls(t *testing.T) {
 	tests := []struct {
-		name        string
-		repository  string
-		serverURL   string
-		username    string
-		password    string
-		accessToken string
-		expectedURL string
+		name              string
+		repository        string
+		serverURL         string
+		username          string
+		password          string
+		accessToken       string
+		expectedSourceURL string
+		expectedPubURL    string
 	}{
 		{
-			name:        "Strips /simple suffix from URL",
-			repository:  "poetry-local",
-			serverURL:   "https://my-server.jfrog.io/artifactory",
-			username:    "user",
-			password:    "pass",
-			expectedURL: "https://my-server.jfrog.io/artifactory/api/pypi/poetry-local",
+			name:              "Basic credentials",
+			repository:        "poetry-local",
+			serverURL:         "https://my-server.jfrog.io/artifactory",
+			username:          "user",
+			password:          "pass",
+			expectedSourceURL: "https://my-server.jfrog.io/artifactory/api/pypi/poetry-local/simple",
+			expectedPubURL:    "https://my-server.jfrog.io/artifactory/api/pypi/poetry-local",
 		},
 		{
-			name:        "Handles different repository name",
-			repository:  "poetry-remote",
-			serverURL:   "https://my-server.jfrog.io/artifactory",
-			username:    "user",
-			password:    "pass",
-			expectedURL: "https://my-server.jfrog.io/artifactory/api/pypi/poetry-remote",
+			name:              "Different repository name",
+			repository:        "poetry-remote",
+			serverURL:         "https://my-server.jfrog.io/artifactory",
+			username:          "user",
+			password:          "pass",
+			expectedSourceURL: "https://my-server.jfrog.io/artifactory/api/pypi/poetry-remote/simple",
+			expectedPubURL:    "https://my-server.jfrog.io/artifactory/api/pypi/poetry-remote",
 		},
 		{
-			name:       "Works with access token",
+			name:       "Access token",
 			repository: "poetry-local",
 			serverURL:  "https://my-server.jfrog.io/artifactory",
 			// #nosec G101 -- This is a fake test token with no real credentials.
-			accessToken: "fake-test-token-for-unit-testing-only", //nolint:gosec
-			expectedURL: "https://my-server.jfrog.io/artifactory/api/pypi/poetry-local",
+			accessToken:       "fake-test-token-for-unit-testing-only", //nolint:gosec
+			expectedSourceURL: "https://my-server.jfrog.io/artifactory/api/pypi/poetry-local/simple",
+			expectedPubURL:    "https://my-server.jfrog.io/artifactory/api/pypi/poetry-local",
 		},
 		{
-			name:        "Handles server URL with trailing slash",
-			repository:  "poetry-local",
-			serverURL:   "https://my-server.jfrog.io/artifactory/",
-			username:    "user",
-			password:    "pass",
-			expectedURL: "https://my-server.jfrog.io/artifactory/api/pypi/poetry-local",
+			name:              "Server URL with trailing slash",
+			repository:        "poetry-local",
+			serverURL:         "https://my-server.jfrog.io/artifactory/",
+			username:          "user",
+			password:          "pass",
+			expectedSourceURL: "https://my-server.jfrog.io/artifactory/api/pypi/poetry-local/simple",
+			expectedPubURL:    "https://my-server.jfrog.io/artifactory/api/pypi/poetry-local",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Create server details
-			serverDetails := &config.ServerDetails{}
-			serverDetails.ArtifactoryUrl = tt.serverURL
-			serverDetails.User = tt.username
-			serverDetails.Password = tt.password
-			serverDetails.AccessToken = tt.accessToken
-
-			// Get URL with credentials - this returns URL with /simple suffix
-			rtUrl, _, password, err := GetPypiRepoUrlWithCredentials(serverDetails, tt.repository, false)
+			serverDetails := &config.ServerDetails{
+				ArtifactoryUrl: tt.serverURL,
+				User:           tt.username,
+				Password:       tt.password,
+				AccessToken:    tt.accessToken,
+			}
+			rtUrl, _, _, err := GetPypiRepoUrlWithCredentials(serverDetails, tt.repository, false)
 			require.NoError(t, err)
 
-			if password != "" {
-				// Construct base URL
-				baseUrl := rtUrl.Scheme + "://" + rtUrl.Host + rtUrl.Path
+			sourceUrl, publishUrl := poetryRepoUrls(rtUrl)
+			// Dependency resolution needs the PEP 503 index; without /simple Poetry finds no versions (RTECO-1772).
+			assert.Equal(t, tt.expectedSourceURL, sourceUrl)
+			// Publishing needs the upload endpoint, without /simple.
+			assert.Equal(t, tt.expectedPubURL, publishUrl)
+		})
+	}
+}
 
-				// This is the logic from SetPypiRepoUrlWithCredentials that we're testing
-				publishUrl := strings.TrimSuffix(baseUrl, "/simple")
-				publishUrl = strings.TrimSuffix(publishUrl, "/")
+func TestNormalizePoetryRepoName(t *testing.T) {
+	for in, expected := range map[string]string{
+		"poetry-virtual":         "poetry-virtual",
+		"poetry-virtual/simple":  "poetry-virtual",
+		"poetry-virtual/simple/": "poetry-virtual",
+		"simple":                 "simple",
+		"":                       "",
+	} {
+		assert.Equal(t, expected, normalizePoetryRepoName(in), in)
+	}
+}
 
-				// Validate
-				assert.Equal(t, tt.expectedURL, publishUrl)
-				assert.NotContains(t, publishUrl, "/simple", "URL should not contain /simple")
-				assert.False(t, strings.HasSuffix(publishUrl, "/"), "URL should not have trailing slash")
-			}
+func TestNormalizePoetryRepoFlag(t *testing.T) {
+	tests := []struct {
+		name         string
+		args         []string
+		expectedRepo string
+		expectedArgs []string
+	}{
+		{"short flag with /simple", []string{"-r", "poetry-local/simple"}, "poetry-local", []string{"-r", "poetry-local"}},
+		{"long flag with /simple", []string{"--repository", "poetry-local/simple", "--build"}, "poetry-local", []string{"--repository", "poetry-local", "--build"}},
+		{"long flag with equals", []string{"--repository=poetry-local/simple"}, "poetry-local", []string{"--repository=poetry-local"}},
+		{"plain repo name", []string{"-r", "poetry-local"}, "poetry-local", []string{"-r", "poetry-local"}},
+		{"no repository flag", []string{"--build"}, "", []string{"--build"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo, err := normalizePoetryRepoFlag(tt.args)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expectedRepo, repo)
+			assert.Equal(t, tt.expectedArgs, tt.args)
 		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,11 +59,11 @@ func (pc *PoetryCommand) Run() (err error) {
 	}()
 	// For publish, the deploy repository comes from the user's -r/--repository flag rather than the
 	// resolver repo configured in .jfrog/projects/poetry.yaml. Honor it before credential setup so
-	// Poetry credentials are registered under the deploy repo. The flag is already in pc.args, so
-	// publish() passes it through to Poetry as-is.
+	// Poetry credentials are registered under the deploy repo. The flag stays in pc.args, with a
+	// trailing /simple removed so Poetry gets the same name that is registered in its config.
 	if pc.commandName == "publish" {
 		var repo string
-		if _, _, repo, err = coreutils.FindFlagFirstMatch([]string{"--repository", "-r"}, pc.args); err != nil {
+		if repo, err = normalizePoetryRepoFlag(pc.args); err != nil {
 			return err
 		}
 		if repo != "" {
@@ -292,28 +293,65 @@ func (pc *PoetryCommand) SetCommandName(commandName string) *PoetryCommand {
 }
 
 func (pc *PoetryCommand) SetPypiRepoUrlWithCredentials() error {
+	pc.repository = normalizePoetryRepoName(pc.repository)
 	rtUrl, username, password, err := GetPypiRepoUrlWithCredentials(pc.serverDetails, pc.repository, false)
 	if err != nil {
 		return err
 	}
 	if password != "" {
-		// Construct base URL and strip /simple suffix for publishing
-		baseUrl := rtUrl.Scheme + "://" + rtUrl.Host + rtUrl.Path
-		publishUrl := strings.TrimSuffix(baseUrl, "/simple")
-		publishUrl = strings.TrimSuffix(publishUrl, "/")
-
+		sourceUrl, publishUrl := poetryRepoUrls(rtUrl)
 		// For publish commands, only configure Poetry TOML, don't modify pyproject.toml
 		if pc.commandName == "publish" {
 			return RunPoetryConfig(publishUrl, username, password, pc.repository)
 		}
 		// For install/other commands, configure Poetry TOML and add to pyproject.toml
-		return ConfigPoetryRepo(publishUrl, username, password, pc.repository)
+		return configPoetryRepo(publishUrl, sourceUrl, username, password, pc.repository)
 	}
 	return nil
 }
 
+// normalizePoetryRepoName strips a trailing "/simple" from the configured repository.
+// Some configs set `repo: <repo>/simple` in poetry.yaml to work around RTECO-1772. Repository keys
+// cannot contain "/", so the suffix is never part of a real key, and keeping it would produce
+// ".../simple/simple" URLs and an invalid Poetry repository name.
+func normalizePoetryRepoName(repo string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(repo, "/"), "/simple")
+}
+
+// normalizePoetryRepoFlag finds the -r/--repository value in args, rewrites it in place with
+// normalizePoetryRepoName, and returns the normalized value. Poetry must get the same repository
+// name that SetPypiRepoUrlWithCredentials registers in its config.
+func normalizePoetryRepoFlag(args []string) (string, error) {
+	flagIndex, valueIndex, repo, err := coreutils.FindFlagFirstMatch([]string{"--repository", "-r"}, args)
+	if err != nil || flagIndex == -1 {
+		return "", err
+	}
+	normalized := normalizePoetryRepoName(repo)
+	// The value is either its own argument (-r <repo>) or the suffix of the flag (--repository=<repo>).
+	args[valueIndex] = strings.TrimSuffix(args[valueIndex], repo) + normalized
+	return normalized, nil
+}
+
+// poetryRepoUrls returns the two Artifactory URLs Poetry needs for a PyPI repository:
+//   - sourceUrl: the PEP 503 index (.../api/pypi/<repo>/simple), used by [tool.poetry.source] to resolve dependencies.
+//   - publishUrl: the upload endpoint (.../api/pypi/<repo>), used by `poetry config repositories.<repo>` for publishing.
+func poetryRepoUrls(rtUrl *url.URL) (sourceUrl, publishUrl string) {
+	baseUrl := strings.TrimSuffix(rtUrl.Scheme+"://"+rtUrl.Host+rtUrl.Path, "/")
+	publishUrl = strings.TrimSuffix(strings.TrimSuffix(baseUrl, "/simple"), "/")
+	sourceUrl = publishUrl + "/simple"
+	return
+}
+
+// ConfigPoetryRepo registers url in the Poetry config and as a [tool.poetry.source] in pyproject.toml,
+// then runs `poetry update`. Pass the resolution URL (.../api/pypi/<repo>/simple).
 func ConfigPoetryRepo(url, username, password, configRepoName string) error {
-	err := RunPoetryConfig(url, username, password, configRepoName)
+	return configPoetryRepo(url, url, username, password, configRepoName)
+}
+
+// configPoetryRepo registers the repository and its credentials in the Poetry config (using publishUrl),
+// adds it as a [tool.poetry.source] to pyproject.toml (using sourceUrl), and runs `poetry update`.
+func configPoetryRepo(publishUrl, sourceUrl, username, password, configRepoName string) error {
+	err := RunPoetryConfig(publishUrl, username, password, configRepoName)
 	if err != nil {
 		return err
 	}
@@ -323,7 +361,7 @@ func ConfigPoetryRepo(url, username, password, configRepoName string) error {
 	if err != nil {
 		return errorutils.CheckError(err)
 	}
-	if err = addRepoToPyprojectFile(filepath.Join(currentDir, pyproject), configRepoName, url); err != nil {
+	if err = addRepoToPyprojectFile(filepath.Join(currentDir, pyproject), configRepoName, sourceUrl); err != nil {
 		return err
 	}
 	return poetryUpdate()
@@ -331,7 +369,7 @@ func ConfigPoetryRepo(url, username, password, configRepoName string) error {
 
 func RunPoetryConfig(url, username, password, configRepoName string) error {
 	// Add the poetry repository config
-	// poetry config repositories.<repo-name> https://<your-artifactory-url>/artifactory/api/pypi/<repo-name>/simple
+	// poetry config repositories.<repo-name> https://<your-artifactory-url>/artifactory/api/pypi/<repo-name>
 	err := RunConfigCommand(project.Poetry, []string{poetryConfigRepoPrefix + configRepoName, url})
 	if err != nil {
 		return err
