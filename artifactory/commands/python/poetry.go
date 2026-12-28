@@ -59,11 +59,11 @@ func (pc *PoetryCommand) Run() (err error) {
 	}()
 	// For publish, the deploy repository comes from the user's -r/--repository flag rather than the
 	// resolver repo configured in .jfrog/projects/poetry.yaml. Honor it before credential setup so
-	// Poetry credentials are registered under the deploy repo. The flag is already in pc.args, so
-	// publish() passes it through to Poetry as-is.
+	// Poetry credentials are registered under the deploy repo. The flag stays in pc.args, with a
+	// trailing /simple removed so Poetry gets the same name that is registered in its config.
 	if pc.commandName == "publish" {
 		var repo string
-		if _, _, repo, err = coreutils.FindFlagFirstMatch([]string{"--repository", "-r"}, pc.args); err != nil {
+		if repo, err = normalizePoetryRepoFlag(pc.args); err != nil {
 			return err
 		}
 		if repo != "" {
@@ -316,6 +316,20 @@ func (pc *PoetryCommand) SetPypiRepoUrlWithCredentials() error {
 // ".../simple/simple" URLs and an invalid Poetry repository name.
 func normalizePoetryRepoName(repo string) string {
 	return strings.TrimSuffix(strings.TrimSuffix(repo, "/"), "/simple")
+}
+
+// normalizePoetryRepoFlag finds the -r/--repository value in args, rewrites it in place with
+// normalizePoetryRepoName, and returns the normalized value. Poetry must get the same repository
+// name that SetPypiRepoUrlWithCredentials registers in its config.
+func normalizePoetryRepoFlag(args []string) (string, error) {
+	flagIndex, valueIndex, repo, err := coreutils.FindFlagFirstMatch([]string{"--repository", "-r"}, args)
+	if err != nil || flagIndex == -1 {
+		return "", err
+	}
+	normalized := normalizePoetryRepoName(repo)
+	// The value is either its own argument (-r <repo>) or the suffix of the flag (--repository=<repo>).
+	args[valueIndex] = strings.TrimSuffix(args[valueIndex], repo) + normalized
+	return normalized, nil
 }
 
 // poetryRepoUrls returns the two Artifactory URLs Poetry needs for a PyPI repository:

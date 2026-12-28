@@ -114,3 +114,26 @@ func TestNormalizePoetryRepoName(t *testing.T) {
 		assert.Equal(t, expected, normalizePoetryRepoName(in), in)
 	}
 }
+
+func TestNormalizePoetryRepoFlag(t *testing.T) {
+	tests := []struct {
+		name         string
+		args         []string
+		expectedRepo string
+		expectedArgs []string
+	}{
+		{"short flag with /simple", []string{"-r", "poetry-local/simple"}, "poetry-local", []string{"-r", "poetry-local"}},
+		{"long flag with /simple", []string{"--repository", "poetry-local/simple", "--build"}, "poetry-local", []string{"--repository", "poetry-local", "--build"}},
+		{"long flag with equals", []string{"--repository=poetry-local/simple"}, "poetry-local", []string{"--repository=poetry-local"}},
+		{"plain repo name", []string{"-r", "poetry-local"}, "poetry-local", []string{"-r", "poetry-local"}},
+		{"no repository flag", []string{"--build"}, "", []string{"--build"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo, err := normalizePoetryRepoFlag(tt.args)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expectedRepo, repo)
+			assert.Equal(t, tt.expectedArgs, tt.args)
+		})
+	}
+}
