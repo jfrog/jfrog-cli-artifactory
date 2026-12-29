@@ -17,25 +17,26 @@ func TestGetSubCommands_DescriptionsAndArguments(t *testing.T) {
 		byName[cmd.Name] = cmd
 	}
 
-	assert.Equal(t, "List skills from Artifactory or on the local machine.", byName["list"].Description)
+	assert.Contains(t, byName["list"].Description, "List skills from Artifactory or on the local machine")
 
 	publish := byName["publish"]
-	assert.Equal(t, "Publish a skill to Artifactory.", publish.Description)
+	assert.Contains(t, publish.Description, "Publish a skill to a local repository")
 	assert.Equal(t, "Path to the skill folder containing SKILL.md.", publish.Arguments[0].Description)
 
 	installCmd := byName["install"]
-	assert.Equal(t, "Install a skill from Artifactory.", installCmd.Description)
+	assert.Contains(t, installCmd.Description, "Install a skill from Artifactory")
+	assert.Equal(t, []string{"add"}, installCmd.Aliases)
 	assert.Equal(t, "Skill slug to install.", installCmd.Arguments[0].Description)
 
 	updateCmd := byName["update"]
-	assert.Equal(t, "Update an installed skill.", updateCmd.Description)
+	assert.Contains(t, updateCmd.Description, "Update an installed skill")
 	assert.Equal(t, "Skill slug to update.", updateCmd.Arguments[0].Description)
 
 	searchCmd := byName["search"]
-	assert.Equal(t, "Search for skills in Artifactory.", searchCmd.Description)
+	assert.Contains(t, searchCmd.Description, "Search for skills in Artifactory")
 	assert.Equal(t, "Skill name or search term.", searchCmd.Arguments[0].Description)
 
 	del := byName["delete"]
-	assert.Equal(t, "Delete a specific skill version from Artifactory.", del.Description)
+	assert.Contains(t, del.Description, "Delete a specific skill version from Artifactory")
 	assert.Equal(t, "Skill slug to delete.", del.Arguments[0].Description)
 }

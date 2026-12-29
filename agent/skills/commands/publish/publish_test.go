@@ -3,6 +3,8 @@ package publish
 import (
 	"archive/zip"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	agentcommon "github.com/jfrog/jfrog-cli-artifactory/agent/common"
+	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -662,5 +665,31 @@ func TestCollectFiles_Sorted(t *testing.T) {
 	for i := 1; i < len(files); i++ {
 		assert.True(t, filepath.ToSlash(files[i-1].RelPath) < filepath.ToSlash(files[i].RelPath),
 			"files should be sorted: %s should come before %s", files[i-1].RelPath, files[i].RelPath)
+	}
+}
+
+// Evidence and the Xray scan belong to the stored file. A virtual repository stores it in its default deployment repository.
+func TestStorageRepo(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{name: "virtual with a default deployment repository", status: http.StatusOK, body: `{"rclass":"virtual","defaultDeploymentRepo":"skills-local"}`, want: "skills-local"},
+		{name: "virtual without a visible default deployment repository", status: http.StatusOK, body: `{"rclass":"virtual"}`, want: "skills-virtual"},
+		{name: "local repository", status: http.StatusOK, body: `{"rclass":"local"}`, want: "skills-virtual"},
+		{name: "repository settings cannot be read", status: http.StatusForbidden, body: `{}`, want: "skills-virtual"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+			pc := (&PublishCommand{}).SetServerDetails(&config.ServerDetails{Url: srv.URL + "/", ArtifactoryUrl: srv.URL + "/artifactory/"}).SetRepoKey("skills-virtual")
+			assert.Equal(t, tt.want, pc.storageRepo())
+		})
 	}
 }

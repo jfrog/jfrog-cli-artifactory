@@ -18,6 +18,8 @@ type ResolveRepoOptions struct {
 	PackageType string // Artifactory package type (e.g. "agentplugins")
 	EnvVar      string // env var consulted before discovery (e.g. "JFROG_AGENT_PLUGINS_REPO")
 	Label       string // human-readable label used in prompts and logs (e.g. "agent plugins")
+	// RepoKinds lists the repository classes to discover (local, remote, virtual). Empty means local only.
+	RepoKinds []string
 }
 
 // ResolveRepo determines the repository to use for the given agent package type.
@@ -37,7 +39,7 @@ func ResolveRepo(serverDetails *config.ServerDetails, flagValue string, quiet bo
 		return "", fmt.Errorf("server details are required to discover %s repositories; specify --repo or set %s", opts.Label, opts.EnvVar)
 	}
 
-	repos, err := ListRepositoriesByPackageType(serverDetails, opts.PackageType)
+	repos, err := ListRepositoriesByPackageTypeAndKinds(serverDetails, opts.PackageType, opts.RepoKinds...)
 	if err != nil {
 		return "", err
 	}
@@ -67,21 +69,32 @@ func ResolveRepo(serverDetails *config.ServerDetails, flagValue string, quiet bo
 
 // ListRepositoriesByPackageType returns the keys of all local repositories of the given package type.
 func ListRepositoriesByPackageType(serverDetails *config.ServerDetails, packageType string) ([]string, error) {
+	return ListRepositoriesByPackageTypeAndKinds(serverDetails, packageType)
+}
+
+// ListRepositoriesByPackageTypeAndKinds returns the keys of repositories of the given package type and
+// classes (local, remote, virtual). No kinds means local only. Keys keep the order local, remote, virtual.
+func ListRepositoriesByPackageTypeAndKinds(serverDetails *config.ServerDetails, packageType string, kinds ...string) ([]string, error) {
+	if len(kinds) == 0 {
+		kinds = []string{"local"}
+	}
 	serviceManager, err := utils.CreateServiceManager(serverDetails, 3, 0, false)
 	if err != nil {
 		return nil, err
 	}
-	params := services.RepositoriesFilterParams{
-		RepoType:    "local",
-		PackageType: packageType,
-	}
-	repos, err := serviceManager.GetAllRepositoriesFiltered(params)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list %s repositories: %w", packageType, err)
-	}
-	keys := make([]string, 0, len(*repos))
-	for _, repo := range *repos {
-		keys = append(keys, repo.Key)
+	keys := []string{}
+	for _, kind := range kinds {
+		params := services.RepositoriesFilterParams{
+			RepoType:    kind,
+			PackageType: packageType,
+		}
+		repos, err := serviceManager.GetAllRepositoriesFiltered(params)
+		if err != nil {
+			return nil, fmt.Errorf("failed to list %s repositories: %w", packageType, err)
+		}
+		for _, repo := range *repos {
+			keys = append(keys, repo.Key)
+		}
 	}
 	return keys, nil
 }

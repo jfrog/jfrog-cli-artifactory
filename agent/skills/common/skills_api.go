@@ -17,6 +17,9 @@ import (
 // services.DefaultSkillVersionsLimit) so this repo controls its own page size independently.
 const skillsAPIPageSize = 200
 
+// listMaxPages stops ListSkills when a server keeps sending new cursors (10000 skills at 200 per page).
+const listMaxPages = 50
+
 func ListSkills(serverDetails *config.ServerDetails, repoKey string, limit int, sortBy string) ([]services.SkillListItem, error) {
 	serviceManager, err := utils.CreateServiceManager(serverDetails, 3, 0, false)
 	if err != nil {
@@ -24,7 +27,7 @@ func ListSkills(serverDetails *config.ServerDetails, repoKey string, limit int, 
 	}
 	var allItems []services.SkillListItem
 	cursor := ""
-	for {
+	for page := 0; page < listMaxPages; page++ {
 		items, nextCursor, err := serviceManager.ListSkills(repoKey, skillsAPIPageSize, cursor, sortBy)
 		if err != nil {
 			return nil, err
@@ -33,10 +36,15 @@ func ListSkills(serverDetails *config.ServerDetails, repoKey string, limit int, 
 		if limit > 0 && len(allItems) >= limit {
 			return allItems[:limit], nil
 		}
-		if nextCursor == "" || len(items) < skillsAPIPageSize {
+		// The contract: there is no next page when nextCursor is absent. A page can hold fewer items than
+		// the page size and still have a next page. Stop on an empty page or a repeated cursor (no progress).
+		if nextCursor == "" || len(items) == 0 || nextCursor == cursor {
 			break
 		}
 		cursor = nextCursor
+		if page == listMaxPages-1 {
+			log.Warn(fmt.Sprintf("Stopped listing skills of repository '%s' after %d pages. The list may be incomplete.", repoKey, listMaxPages))
+		}
 	}
 	return allItems, nil
 }

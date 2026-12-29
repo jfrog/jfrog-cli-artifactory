@@ -15,6 +15,10 @@ type SearchResultRow struct {
 	Version     string `json:"version" col-name:"Version"`
 	Repository  string `json:"repository" col-name:"Repository"`
 	Description string `json:"description" col-name:"Description"`
+	// Source is the GitHub owner/repo of a GitHub skill; empty for local skills.
+	Source string `json:"source,omitempty" col-name:"Source" omitempty:"true"`
+	// Commit is the full commit id of a GitHub skill. It is in the JSON for scripts. The table does not show it.
+	Commit string `json:"commit,omitempty"`
 }
 
 // PrintSearchResultsOptions configures table/json output for search commands.
@@ -24,6 +28,8 @@ type PrintSearchResultsOptions struct {
 	TableTitle      string
 	EmptyTableLabel string
 	NotFoundMessage string
+	// WrapWords wraps a cell that is wider than its column at a space or a "/" (for example a full commit).
+	WrapWords bool
 }
 
 // PrintSearchResults prints search rows as a table or JSON.
@@ -39,6 +45,9 @@ func PrintSearchResults(rows []SearchResultRow, opts PrintSearchResultsOptions) 
 		}
 		fmt.Println(string(data))
 		return nil
+	}
+	if opts.WrapWords {
+		return coreutils.PrintTableWrapWords(rows, opts.TableTitle, opts.EmptyTableLabel, false)
 	}
 	return coreutils.PrintTable(rows, opts.TableTitle, opts.EmptyTableLabel, false)
 }
