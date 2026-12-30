@@ -51,17 +51,42 @@ func deleteSlugFolderIfEmpty(sm artifactory.ArtifactoryServicesManager, artURL, 
 	if len(folderInfo.Children) > 0 {
 		return
 	}
+	deleteFolderBestEffort(sm, artURL, slugPath)
+}
+
+// deleteFolderBestEffort deletes {artURL}{path}/ and logs a warning instead of returning an error.
+// A folder that is already gone counts as deleted.
+func deleteFolderBestEffort(sm artifactory.ArtifactoryServicesManager, artURL, path string) {
 	httpDetails := sm.GetConfig().GetServiceDetails().CreateHttpClientDetails()
-	resp, body, err := sm.Client().SendDelete(artURL+slugPath+"/", nil, &httpDetails)
+	resp, body, err := sm.Client().SendDelete(artURL+path+"/", nil, &httpDetails)
 	if err != nil {
-		log.Warn(fmt.Sprintf("Could not delete the empty folder %s: %s", slugPath, err.Error()))
+		log.Warn(fmt.Sprintf("Could not delete the folder %s: %s", path, err.Error()))
 		return
 	}
 	if resp.StatusCode >= 400 && resp.StatusCode != http.StatusNotFound {
-		log.Warn(fmt.Sprintf("Could not delete the empty folder %s: HTTP %d — %s", slugPath, resp.StatusCode, string(body)))
+		log.Warn(fmt.Sprintf("Could not delete the folder %s: HTTP %d — %s", path, resp.StatusCode, string(body)))
 		return
 	}
-	log.Debug(fmt.Sprintf("Deleted the empty folder %s.", slugPath))
+	log.Debug(fmt.Sprintf("Deleted the folder %s.", path))
+}
+
+// DeleteFolderIfParentGone deletes {repoKey}/{folder}/ when {repoKey}/{parent} no longer exists.
+// Use it to remove metadata that Artifactory keeps for a package after the package itself is gone.
+// Failures are logged and not returned.
+func DeleteFolderIfParentGone(serverDetails *config.ServerDetails, repoKey, parent, folder string) {
+	sm, err := utils.CreateServiceManager(serverDetails, 3, 0, false)
+	if err != nil {
+		log.Warn(fmt.Sprintf("Could not clean up %s/%s: %s", repoKey, folder, err.Error()))
+		return
+	}
+	if _, err = sm.FolderInfo(fmt.Sprintf("%s/%s", repoKey, parent)); err == nil {
+		return
+	} else if !IsHTTPNotFound(err) {
+		log.Warn(fmt.Sprintf("Could not check whether %s/%s still exists, leaving %s/%s in place: %s", repoKey, parent, repoKey, folder, err.Error()))
+		return
+	}
+	artURL := clientutils.AddTrailingSlashIfNeeded(sm.GetConfig().GetServiceDetails().GetUrl())
+	deleteFolderBestEffort(sm, artURL, fmt.Sprintf("%s/%s", repoKey, folder))
 }
 
 // ErrVersionExistenceUnknown indicates the version path could not be checked (e.g. network
