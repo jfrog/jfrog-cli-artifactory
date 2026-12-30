@@ -15,7 +15,8 @@ import (
 )
 
 // DeleteVersion deletes the entire version directory for a package (plugin, skill, etc.)
-// at {artURL}{repoKey}/{slug}/{version}/ using an HTTP DELETE request.
+// at {artURL}{repoKey}/{slug}/{version}/ using an HTTP DELETE request. When that was the
+// last version, the now-empty {repoKey}/{slug}/ folder is deleted too.
 func DeleteVersion(serverDetails *config.ServerDetails, repoKey, slug, version string) error {
 	sm, err := utils.CreateServiceManager(serverDetails, 3, 0, false)
 	if err != nil {
@@ -31,7 +32,36 @@ func DeleteVersion(serverDetails *config.ServerDetails, repoKey, slug, version s
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("failed to delete %s/%s/%s: HTTP %d — %s", repoKey, slug, version, resp.StatusCode, string(body))
 	}
+	deleteSlugFolderIfEmpty(sm, artURL, repoKey, slug)
 	return nil
+}
+
+// deleteSlugFolderIfEmpty removes {repoKey}/{slug}/ once its last version is deleted. Artifactory
+// does not remove empty parent folders, so without this the slug folder stays in the repository.
+// The version itself is already deleted, so failures here are logged and not returned.
+func deleteSlugFolderIfEmpty(sm artifactory.ArtifactoryServicesManager, artURL, repoKey, slug string) {
+	slugPath := fmt.Sprintf("%s/%s", repoKey, slug)
+	folderInfo, err := sm.FolderInfo(slugPath)
+	if err != nil {
+		if !IsHTTPNotFound(err) {
+			log.Warn(fmt.Sprintf("Could not check whether %s is empty, leaving it in place: %s", slugPath, err.Error()))
+		}
+		return
+	}
+	if len(folderInfo.Children) > 0 {
+		return
+	}
+	httpDetails := sm.GetConfig().GetServiceDetails().CreateHttpClientDetails()
+	resp, body, err := sm.Client().SendDelete(artURL+slugPath+"/", nil, &httpDetails)
+	if err != nil {
+		log.Warn(fmt.Sprintf("Could not delete the empty folder %s: %s", slugPath, err.Error()))
+		return
+	}
+	if resp.StatusCode >= 400 && resp.StatusCode != http.StatusNotFound {
+		log.Warn(fmt.Sprintf("Could not delete the empty folder %s: HTTP %d — %s", slugPath, resp.StatusCode, string(body)))
+		return
+	}
+	log.Debug(fmt.Sprintf("Deleted the empty folder %s.", slugPath))
 }
 
 // ErrVersionExistenceUnknown indicates the version path could not be checked (e.g. network
