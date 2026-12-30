@@ -156,28 +156,13 @@ func handleBlocked(params XrayGateParams) error {
 	log.Error(fmt.Sprintf("[VIOLATION] Skill \"%s\" v%s identified as malicious.", params.Slug, params.Version))
 	if params.AutoDeleteOnFailure {
 		deletePath := fmt.Sprintf("%s/%s/%s/", params.RepoKey, params.Slug, params.Version)
-		if err := DeleteSkillVersion(params.ServerDetails, params.RepoKey, params.Slug, params.Version); err != nil {
+		if err := agentcommon.DeleteVersion(params.ServerDetails, params.RepoKey, params.Slug, params.Version); err != nil {
 			log.Error(fmt.Sprintf("Failed to delete malicious skill artifact '%s' from '%s': %s", deletePath, params.RepoKey, err.Error()))
 		} else {
 			log.Info(fmt.Sprintf("Malicious artifact deleted: %s", deletePath))
 		}
 	}
 	return fmt.Errorf("skill %q v%s was blocked by Xray security scan", params.Slug, params.Version)
-}
-
-// skillsIndexFolder is the folder where Artifactory keeps the Skills index of a repository:
-// .skills/skills.json, .skills/<slug>/versions.json and .skills/<slug>/versions/<version>.json.
-const skillsIndexFolder = ".skills"
-
-// DeleteSkillVersion deletes the entire version directory for a skill. When that was the skill's
-// last version, it also deletes the skill's folder and its .skills/<slug>/ index folder: Artifactory
-// removes the version from the index but leaves the slug's index folder behind (RTECO-2491).
-func DeleteSkillVersion(serverDetails *config.ServerDetails, repoKey, slug, version string) error {
-	if err := agentcommon.DeleteVersion(serverDetails, repoKey, slug, version); err != nil {
-		return err
-	}
-	agentcommon.DeleteFolderIfParentGone(serverDetails, repoKey, slug, skillsIndexFolder+"/"+slug)
-	return nil
 }
 
 func resolveTimeout() time.Duration {
