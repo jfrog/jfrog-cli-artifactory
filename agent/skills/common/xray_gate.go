@@ -165,11 +165,6 @@ func handleBlocked(params XrayGateParams) error {
 	return fmt.Errorf("skill %q v%s was blocked by Xray security scan", params.Slug, params.Version)
 }
 
-// DeleteSkillVersion deletes the entire version directory for a skill.
-func DeleteSkillVersion(serverDetails *config.ServerDetails, repoKey, slug, version string) error {
-	return agentcommon.DeleteVersion(serverDetails, repoKey, slug, version)
-}
-
 func resolveTimeout() time.Duration {
 	if v := os.Getenv(envScanTimeout); v != "" {
 		d, err := time.ParseDuration(v)
