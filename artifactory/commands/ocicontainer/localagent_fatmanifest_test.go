@@ -32,12 +32,16 @@ const (
 type fakeFatManifestManager struct {
 	fakeAqlManager
 	files          map[string]string
+	xrayBlocked    map[string]bool
 	tagFolder      []utils.ResultItem
 	searchPatterns []string
 	taggedFiles    []string
 }
 
 func (f *fakeFatManifestManager) ReadRemoteFile(readPath string) (io.ReadCloser, error) {
+	if f.xrayBlocked[readPath] {
+		return nil, newXrayBlockedError()
+	}
 	fileContent, ok := f.files[readPath]
 	if !ok {
 		return nil, io.ErrUnexpectedEOF

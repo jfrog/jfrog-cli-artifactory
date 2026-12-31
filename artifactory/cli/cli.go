@@ -652,6 +652,9 @@ func containerPushCmd(c *components.Context, containerManagerType containerutils
 	// so force detailed-summary mode regardless of the explicit flag.
 	needDetailedReader := outputFormat != coreformat.None
 	dockerPushCommand.SetThreads(threads).SetDetailedSummary(detailedSummary || printDeploymentView || needDetailedReader).SetCmdParams([]string{"push", imageTag}).SetSkipLogin(skipLogin).SetBuildConfiguration(buildConfiguration).SetRepo(targetRepo).SetServerDetails(artDetails).SetImageTag(imageTag).SetValidateSha(validateSha)
+	// The legacy commands (rt docker-push, rt podman-push) keep their behavior when an Xray policy blocks build-info
+	// collection: a warning, and a successful push without build-info.
+	dockerPushCommand.SetSkipBuildInfoOnXrayBlock(true)
 	err = commandWrappers.ShowDockerDeprecationMessageIfNeeded(containerManagerType, dockerPushCommand.IsGetRepoSupported)
 	if err != nil {
 		return

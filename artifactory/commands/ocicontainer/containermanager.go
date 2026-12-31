@@ -2,6 +2,8 @@ package ocicontainer
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,6 +20,8 @@ import (
 	"github.com/jfrog/jfrog-client-go/utils"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
 	"github.com/jfrog/jfrog-client-go/utils/log"
+	dockerimage "github.com/moby/moby/api/types/image"
+	dockerclient "github.com/moby/moby/client"
 )
 
 // Search for docker API version format pattern e.g. 1.40
@@ -71,6 +75,11 @@ type ContainerManager interface {
 	// always perform the full verification path.
 	Id(image *Image, commandType CommandType) (string, error)
 	OsCompatibility(image *Image) (string, string, error)
+	// The id and the layers of the local image.
+	Inspect(image *Image) (*LocalImageDetails, error)
+	// The manifest digests of the platform images (not the attestations) in the local image index with the given id.
+	// Fails when they can't be listed.
+	IndexImageManifests(imageId string) ([]string, error)
 	RunNativeCmd(cmdParams []string) error
 	GetContainerManagerType() ContainerManagerType
 }
@@ -126,6 +135,91 @@ func (containerManager *containerManager) Id(image *Image, commandType CommandTy
 		return "", err
 	}
 	return strings.Split(content, "\n")[0], nil
+}
+
+// The details of a local image, from 'image inspect'.
+type LocalImageDetails struct {
+	// The image id: the config digest with Docker's classic image store and Podman, and the manifest or index digest
+	// with Docker's containerd image store.
+	Id string `json:"Id"`
+	// The diff ids of the image layers, as in its config: the digests of the uncompressed layers, in order.
+	LayerDiffIds []string `json:"Layers"`
+}
+
+// Return the id and the layers of the local image.
+// 'image inspect' reads the image config. It doesn't export the image, and works the same for Docker with the classic or
+// the containerd image store, and for Podman.
+func (containerManager *containerManager) Inspect(image *Image) (*LocalImageDetails, error) {
+	cmd := &inspectImageCmd{image: image, containerManager: containerManager.Type}
+	content, err := cmd.RunCmd()
+	if err != nil {
+		return nil, errorutils.CheckErrorf("failed to inspect image '%s': %s %s", image.name, err.Error(), strings.TrimSpace(content))
+	}
+	details := &LocalImageDetails{}
+	if err = json.Unmarshal([]byte(strings.TrimSpace(content)), details); err != nil {
+		return nil, errorutils.CheckErrorf("failed to parse the inspection of image '%s': %s", image.name, err.Error())
+	}
+	return details, nil
+}
+
+// Return the manifest digests of the platform images in the local image index, from the Docker daemon.
+// The index is read by its id, not by its name, so a tag changed meanwhile doesn't give another image.
+// Only Docker's containerd image store keeps an image as an index. The daemon lists its manifests from API version 1.48
+// (Docker 28.0). Podman and older daemons fail here, so the caller can't take the index for a single platform image.
+func (containerManager *containerManager) IndexImageManifests(imageId string) ([]string, error) {
+	if containerManager.GetContainerManagerType() != DockerClient {
+		return nil, errorutils.CheckErrorf("only Docker lists the manifests of a local image index")
+	}
+	clientOptions := []dockerclient.Opt{dockerclient.FromEnv}
+	if host := dockerContextHost(); host != "" {
+		clientOptions = append(clientOptions, dockerclient.WithHost(host))
+	}
+	apiClient, err := dockerclient.New(clientOptions...)
+	if err != nil {
+		return nil, errorutils.CheckError(err)
+	}
+	defer func() {
+		if closeErr := apiClient.Close(); closeErr != nil {
+			log.Debug("Failed to close the Docker client: " + closeErr.Error())
+		}
+	}()
+	result, err := apiClient.ImageInspect(context.Background(), imageId, dockerclient.ImageInspectWithManifests(true))
+	if err != nil {
+		return nil, errorutils.CheckErrorf("failed to list the manifests of image %s: %s", imageId, err.Error())
+	}
+	if result.ID != imageId {
+		return nil, errorutils.CheckErrorf("the Docker daemon returned image %s instead of %s", result.ID, imageId)
+	}
+	if len(result.Manifests) == 0 {
+		return nil, errorutils.CheckErrorf("the Docker daemon didn't list the manifests of image %s. It needs Docker API version 1.48 or later", imageId)
+	}
+	return platformImageManifests(result.Manifests), nil
+}
+
+// Return the daemon host of the current Docker context, as the docker CLI uses it, when DOCKER_HOST isn't set.
+// Docker Desktop, Rancher Desktop and Colima set a context, and the default socket may not exist with them.
+// Returns an empty string when DOCKER_HOST is set or the host can't be read, so the client keeps its default.
+func dockerContextHost() string {
+	if os.Getenv("DOCKER_HOST") != "" {
+		return ""
+	}
+	output, err := exec.Command("docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}").Output()
+	if err != nil {
+		log.Debug("Couldn't read the host of the current Docker context: " + err.Error())
+		return ""
+	}
+	return strings.TrimSpace(string(output))
+}
+
+// Return the digests of the image manifests, leaving out attestations and other kinds.
+func platformImageManifests(manifests []dockerimage.ManifestSummary) []string {
+	var digests []string
+	for _, manifest := range manifests {
+		if manifest.Kind == dockerimage.ManifestKindImage {
+			digests = append(digests, manifest.ID)
+		}
+	}
+	return digests
 }
 
 // Return the OS and architecture on which the image runs e.g. (linux, amd64, nil).
@@ -215,6 +309,31 @@ func (getImageSystemCompatibilityCmd *getImageSystemCompatibilityCmd) RunCmd() (
 	command.Stdout = buffer
 	err := command.Run()
 	return buffer.String(), err
+}
+
+// The format of 'image inspect' that LocalImageDetails parses.
+const inspectImageFormat = `{"Id":{{json .Id}},"Layers":{{json .RootFS.Layers}}}`
+
+// Inspect the image id and layers command
+type inspectImageCmd struct {
+	image            *Image
+	containerManager ContainerManagerType
+}
+
+func (inspectImage *inspectImageCmd) GetCmd() *exec.Cmd {
+	cmd := []string{"image", "inspect", inspectImage.image.name, "--format", inspectImageFormat}
+	return exec.Command(inspectImage.containerManager.String(), cmd...)
+}
+
+func (inspectImage *inspectImageCmd) RunCmd() (string, error) {
+	command := inspectImage.GetCmd()
+	stdout, stderr := bytes.NewBuffer([]byte{}), bytes.NewBuffer([]byte{})
+	command.Stdout = stdout
+	command.Stderr = stderr
+	if err := command.Run(); err != nil {
+		return stderr.String(), err
+	}
+	return stdout.String(), nil
 }
 
 // Login command
