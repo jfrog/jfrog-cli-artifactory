@@ -237,16 +237,22 @@ func getVcsFromPreviousBuild(serverDetails *utilsconfig.ServerDetails, buildConf
 	return getMatchingRevisionFromBuild(&buildInfo.BuildInfo, vcsUrl), nil
 }
 
-// Returns the vcs revision that matches th provided vcs url.
+// Returns the vcs revision that matches the provided vcs url.
 func getMatchingRevisionFromBuild(buildInfo *buildinfo.BuildInfo, vcsUrl string) string {
 	lastVcsRevision := ""
 	for _, vcs := range buildInfo.VcsList {
-		if vcs.Url == vcsUrl {
+		if isSameVcsUrl(vcs.Url, vcsUrl) {
 			lastVcsRevision = vcs.Revision
 			break
 		}
 	}
 	return lastVcsRevision
+}
+
+// Reports whether two vcs urls name the same repository. A trailing ".git" is ignored, because builds published
+// before jfrog-client-go kept the origin url as configured have it added, and newer builds don't.
+func isSameVcsUrl(url1, url2 string) bool {
+	return strings.TrimSuffix(url1, ".git") == strings.TrimSuffix(url2, ".git")
 }
 
 // Returns build info, or empty build info struct if not found.
