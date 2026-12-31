@@ -2,6 +2,7 @@ package ocicontainer
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -19,6 +20,8 @@ import (
 	"github.com/jfrog/jfrog-client-go/utils"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
 	"github.com/jfrog/jfrog-client-go/utils/log"
+	dockerimage "github.com/moby/moby/api/types/image"
+	dockerclient "github.com/moby/moby/client"
 )
 
 // Search for docker API version format pattern e.g. 1.40
@@ -74,6 +77,9 @@ type ContainerManager interface {
 	OsCompatibility(image *Image) (string, string, error)
 	// The id and the layers of the local image.
 	Inspect(image *Image) (*LocalImageDetails, error)
+	// The manifest digests of the platform images (not the attestations) in the local image index.
+	// Fails when they can't be listed.
+	IndexImageManifests(image *Image) ([]string, error)
 	RunNativeCmd(cmdParams []string) error
 	GetContainerManagerType() ContainerManagerType
 }
@@ -154,6 +160,62 @@ func (containerManager *containerManager) Inspect(image *Image) (*LocalImageDeta
 		return nil, errorutils.CheckErrorf("failed to parse the inspection of image '%s': %s", image.name, err.Error())
 	}
 	return details, nil
+}
+
+// Return the manifest digests of the platform images in the local image index, from the Docker daemon.
+// Only Docker's containerd image store keeps an image as an index. The daemon lists its manifests from API version 1.48
+// (Docker 28.0). Podman and older daemons fail here, so the caller can't take the index for a single platform image.
+func (containerManager *containerManager) IndexImageManifests(image *Image) ([]string, error) {
+	if containerManager.GetContainerManagerType() != DockerClient {
+		return nil, errorutils.CheckErrorf("only Docker lists the manifests of a local image index")
+	}
+	clientOptions := []dockerclient.Opt{dockerclient.FromEnv}
+	if host := dockerContextHost(); host != "" {
+		clientOptions = append(clientOptions, dockerclient.WithHost(host))
+	}
+	apiClient, err := dockerclient.New(clientOptions...)
+	if err != nil {
+		return nil, errorutils.CheckError(err)
+	}
+	defer func() {
+		if closeErr := apiClient.Close(); closeErr != nil {
+			log.Debug("Failed to close the Docker client: " + closeErr.Error())
+		}
+	}()
+	result, err := apiClient.ImageInspect(context.Background(), image.Name(), dockerclient.ImageInspectWithManifests(true))
+	if err != nil {
+		return nil, errorutils.CheckErrorf("failed to list the manifests of image '%s': %s", image.Name(), err.Error())
+	}
+	if len(result.Manifests) == 0 {
+		return nil, errorutils.CheckErrorf("the Docker daemon didn't list the manifests of image '%s'. It needs Docker API version 1.48 or later", image.Name())
+	}
+	return platformImageManifests(result.Manifests), nil
+}
+
+// Return the daemon host of the current Docker context, as the docker CLI uses it, when DOCKER_HOST isn't set.
+// Docker Desktop, Rancher Desktop and Colima set a context, and the default socket may not exist with them.
+// Returns an empty string when DOCKER_HOST is set or the host can't be read, so the client keeps its default.
+func dockerContextHost() string {
+	if os.Getenv("DOCKER_HOST") != "" {
+		return ""
+	}
+	output, err := exec.Command("docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}").Output()
+	if err != nil {
+		log.Debug("Couldn't read the host of the current Docker context: " + err.Error())
+		return ""
+	}
+	return strings.TrimSpace(string(output))
+}
+
+// Return the digests of the image manifests, leaving out attestations and other kinds.
+func platformImageManifests(manifests []dockerimage.ManifestSummary) []string {
+	var digests []string
+	for _, manifest := range manifests {
+		if manifest.Kind == dockerimage.ManifestKindImage {
+			digests = append(digests, manifest.ID)
+		}
+	}
+	return digests
 }
 
 // Return the OS and architecture on which the image runs e.g. (linux, amd64, nil).

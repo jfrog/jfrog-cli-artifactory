@@ -3,12 +3,14 @@ package ocicontainer
 import (
 	"errors"
 	"io"
+	"path"
 	"sort"
 	"strings"
 	"testing"
 
 	buildinfo "github.com/jfrog/build-info-go/entities"
 	"github.com/jfrog/jfrog-client-go/artifactory/services/utils"
+	dockerimage "github.com/moby/moby/api/types/image"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -23,12 +25,18 @@ var testDiffIds = []string{"sha256:diff1", "sha256:diff2"}
 
 type fakeInspectContainerManager struct {
 	ContainerManager
-	details LocalImageDetails
-	err     error
+	details           LocalImageDetails
+	err               error
+	platformManifests []string
+	manifestsErr      error
 }
 
 func (f *fakeInspectContainerManager) Inspect(*Image) (*LocalImageDetails, error) {
 	return &f.details, f.err
+}
+
+func (f *fakeInspectContainerManager) IndexImageManifests(*Image) ([]string, error) {
+	return f.platformManifests, f.manifestsErr
 }
 
 func (f *fakeInspectContainerManager) OsCompatibility(*Image) (string, string, error) {
@@ -97,7 +105,10 @@ func newXrayBlockedListBuilder(t *testing.T) (*localAgentBuildInfoBuilder, *fake
 	}
 	labib := newLocalAgentTestBuilder(t, fatManager, localConfigSha)
 	labib.buildInfoBuilder.serviceManager = manager
-	containerManager := &fakeInspectContainerManager{details: LocalImageDetails{Id: sha256Prefix + testListSha256, LayerDiffIds: testDiffIds}}
+	containerManager := &fakeInspectContainerManager{
+		details:           LocalImageDetails{Id: sha256Prefix + testListSha256, LayerDiffIds: testDiffIds},
+		platformManifests: []string{path.Base(testPlatformFolder)},
+	}
 	labib.containerManager = containerManager
 	labib.SetBuildFromSearchOnXrayBlock(true)
 	return labib, manager, containerManager
@@ -320,6 +331,19 @@ func TestBuildFromPlatformFolderOnXrayBlockReturnsBlockError(t *testing.T) {
 		{name: "missing layer", modify: func(_ *localAgentBuildInfoBuilder, _ *fakeListAqlManager, containerManager *fakeInspectContainerManager) {
 			containerManager.details.LayerDiffIds = append(containerManager.details.LayerDiffIds, "sha256:diff3")
 		}},
+		// The other platform manifests can't be read, so the build-info would miss them.
+		{name: "index with two platform images", modify: func(_ *localAgentBuildInfoBuilder, _ *fakeListAqlManager, containerManager *fakeInspectContainerManager) {
+			containerManager.platformManifests = append(containerManager.platformManifests, "sha256:arm64")
+		}},
+		// Podman, or a Docker daemon older than API version 1.48.
+		{name: "platform images can't be listed", modify: func(_ *localAgentBuildInfoBuilder, _ *fakeListAqlManager, containerManager *fakeInspectContainerManager) {
+			containerManager.platformManifests = nil
+			containerManager.manifestsErr = errors.New("the Docker daemon didn't list the manifests")
+		}},
+		// The local tag was changed after the image id was read, so the config isn't of the inspected index.
+		{name: "config in another platform folder", modify: func(_ *localAgentBuildInfoBuilder, _ *fakeListAqlManager, containerManager *fakeInspectContainerManager) {
+			containerManager.platformManifests = []string{"sha256:other"}
+		}},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -333,6 +357,32 @@ func TestBuildFromPlatformFolderOnXrayBlockReturnsBlockError(t *testing.T) {
 			assert.Empty(t, manager.taggedFiles)
 		})
 	}
+}
+
+func TestBuildFromPlatformFolderOnXrayBlockRemoteCacheFolder(t *testing.T) {
+	labib, manager, containerManager := newXrayBlockedListBuilder(t)
+	// In the remote cache format, the folder of the platform manifest is named sha256__<hex>.
+	remoteFolder := "app/" + digestToLayer(path.Base(testPlatformFolder))
+	manager.configFolders = aqlResponse([]utils.ResultItem{{Repo: "docker-local", Path: remoteFolder, Name: digestToLayer(localConfigSha)}})
+	manager.folderFiles = aqlResponse(imageFolderItems(remoteFolder))
+	containerManager.platformManifests = []string{path.Base(testPlatformFolder)}
+
+	buildInfo, err := labib.Build("")
+	require.NoError(t, err)
+	require.NotNil(t, buildInfo)
+	require.Len(t, buildInfo.Modules, 2)
+	assert.Equal(t, remoteFolder+"/sha256__layer1", buildInfo.Modules[1].Artifacts[2].Path)
+}
+
+func TestPlatformImageManifests(t *testing.T) {
+	manifests := []dockerimage.ManifestSummary{
+		{ID: "sha256:amd64", Kind: dockerimage.ManifestKindImage},
+		{ID: "sha256:attestation", Kind: dockerimage.ManifestKindAttestation},
+		{ID: "sha256:arm64", Kind: dockerimage.ManifestKindImage},
+		{ID: "sha256:unknown", Kind: dockerimage.ManifestKindUnknown},
+	}
+	assert.Equal(t, []string{"sha256:amd64", "sha256:arm64"}, platformImageManifests(manifests))
+	assert.Empty(t, platformImageManifests(nil))
 }
 
 func TestInspectImageCmd(t *testing.T) {

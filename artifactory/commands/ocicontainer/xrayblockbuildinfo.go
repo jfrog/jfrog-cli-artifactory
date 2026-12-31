@@ -68,6 +68,8 @@ func (labib *localAgentBuildInfoBuilder) buildFromImageFiles(imageFiles []utils.
 // Create the build-info of a pushed manifest list (OCI index), from search results.
 // The tag folder holds list.manifest.json, and the image of the local platform is in a sibling folder named after its
 // manifest digest. Attestation manifests are referenced only by list.manifest.json, so they aren't in the build-info.
+// Only an index with one platform image is recorded: the other platforms' manifests can't be read, so an index with more
+// platforms would be recorded without them.
 func (labib *localAgentBuildInfoBuilder) buildFromPlatformFolder(tagFolder map[string]*utils.ResultItem, module string, blockErr error) (*buildinfo.BuildInfo, error) {
 	builder := labib.buildInfoBuilder
 	listItem, imageFiles, reason := labib.getPlatformImageFiles(tagFolder)
@@ -142,6 +144,14 @@ func (labib *localAgentBuildInfoBuilder) getPlatformImageFiles(tagFolder map[str
 	if sha256Prefix+listItem.Sha256 != localImage.Id {
 		return nil, nil, fmt.Sprintf("%s in the tag folder (sha256:%s) isn't the local image index %s. The tag may have been pushed again by someone else", FatManifestJsonFile, listItem.Sha256, localImage.Id)
 	}
+	// The pushed index references every platform image of the local index, and list.manifest.json can't be read to tell them.
+	platformManifests, err := labib.containerManager.IndexImageManifests(builder.image)
+	if err != nil {
+		return nil, nil, "couldn't list the platform images of the local image index: " + err.Error()
+	}
+	if len(platformManifests) != 1 {
+		return nil, nil, fmt.Sprintf("the local image index has %d platform images. Only an index with one platform image can be recorded from search results, as the other platform manifests can't be read", len(platformManifests))
+	}
 	// The platform folder is named after the digest of its manifest, so it holds only the blobs of that manifest.
 	folders, err := searchFoldersHoldingFile(listItem.Repo, path.Dir(listItem.Path), digestToLayer(builder.imageSha2), builder.serviceManager)
 	if err != nil {
@@ -149,6 +159,10 @@ func (labib *localAgentBuildInfoBuilder) getPlatformImageFiles(tagFolder map[str
 	}
 	if len(folders) != 1 {
 		return nil, nil, fmt.Sprintf("%d manifest folders hold the local image config %s, instead of 1", len(folders), builder.imageSha2)
+	}
+	// The folder must be the one of the platform image in the inspected index, so the config and the index are of the same image.
+	if folderName := path.Base(folders[0]); folderName != platformManifests[0] && folderName != digestToLayer(platformManifests[0]) {
+		return nil, nil, fmt.Sprintf("the manifest folder %s that holds the local image config isn't the folder of the platform manifest %s of the local image index", folders[0], platformManifests[0])
 	}
 	items, err := searchArtifactoryForFilesByPath(listItem.Repo, folders, builder.serviceManager)
 	if err != nil {
