@@ -145,7 +145,8 @@ func (labib *localAgentBuildInfoBuilder) getPlatformImageFiles(tagFolder map[str
 		return nil, nil, fmt.Sprintf("%s in the tag folder (sha256:%s) isn't the local image index %s. The tag may have been pushed again by someone else", FatManifestJsonFile, listItem.Sha256, localImage.Id)
 	}
 	// The pushed index references every platform image of the local index, and list.manifest.json can't be read to tell them.
-	platformManifests, err := labib.containerManager.IndexImageManifests(builder.image)
+	// The index is read by the id that was just matched, so both reads are of the same index.
+	platformManifests, err := labib.containerManager.IndexImageManifests(localImage.Id)
 	if err != nil {
 		return nil, nil, "couldn't list the platform images of the local image index: " + err.Error()
 	}

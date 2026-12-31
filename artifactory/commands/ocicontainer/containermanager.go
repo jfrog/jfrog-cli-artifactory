@@ -77,9 +77,9 @@ type ContainerManager interface {
 	OsCompatibility(image *Image) (string, string, error)
 	// The id and the layers of the local image.
 	Inspect(image *Image) (*LocalImageDetails, error)
-	// The manifest digests of the platform images (not the attestations) in the local image index.
+	// The manifest digests of the platform images (not the attestations) in the local image index with the given id.
 	// Fails when they can't be listed.
-	IndexImageManifests(image *Image) ([]string, error)
+	IndexImageManifests(imageId string) ([]string, error)
 	RunNativeCmd(cmdParams []string) error
 	GetContainerManagerType() ContainerManagerType
 }
@@ -163,9 +163,10 @@ func (containerManager *containerManager) Inspect(image *Image) (*LocalImageDeta
 }
 
 // Return the manifest digests of the platform images in the local image index, from the Docker daemon.
+// The index is read by its id, not by its name, so a tag changed meanwhile doesn't give another image.
 // Only Docker's containerd image store keeps an image as an index. The daemon lists its manifests from API version 1.48
 // (Docker 28.0). Podman and older daemons fail here, so the caller can't take the index for a single platform image.
-func (containerManager *containerManager) IndexImageManifests(image *Image) ([]string, error) {
+func (containerManager *containerManager) IndexImageManifests(imageId string) ([]string, error) {
 	if containerManager.GetContainerManagerType() != DockerClient {
 		return nil, errorutils.CheckErrorf("only Docker lists the manifests of a local image index")
 	}
@@ -182,12 +183,15 @@ func (containerManager *containerManager) IndexImageManifests(image *Image) ([]s
 			log.Debug("Failed to close the Docker client: " + closeErr.Error())
 		}
 	}()
-	result, err := apiClient.ImageInspect(context.Background(), image.Name(), dockerclient.ImageInspectWithManifests(true))
+	result, err := apiClient.ImageInspect(context.Background(), imageId, dockerclient.ImageInspectWithManifests(true))
 	if err != nil {
-		return nil, errorutils.CheckErrorf("failed to list the manifests of image '%s': %s", image.Name(), err.Error())
+		return nil, errorutils.CheckErrorf("failed to list the manifests of image %s: %s", imageId, err.Error())
+	}
+	if result.ID != imageId {
+		return nil, errorutils.CheckErrorf("the Docker daemon returned image %s instead of %s", result.ID, imageId)
 	}
 	if len(result.Manifests) == 0 {
-		return nil, errorutils.CheckErrorf("the Docker daemon didn't list the manifests of image '%s'. It needs Docker API version 1.48 or later", image.Name())
+		return nil, errorutils.CheckErrorf("the Docker daemon didn't list the manifests of image %s. It needs Docker API version 1.48 or later", imageId)
 	}
 	return platformImageManifests(result.Manifests), nil
 }

@@ -29,13 +29,16 @@ type fakeInspectContainerManager struct {
 	err               error
 	platformManifests []string
 	manifestsErr      error
+	// The ids that IndexImageManifests was called with.
+	indexIds []string
 }
 
 func (f *fakeInspectContainerManager) Inspect(*Image) (*LocalImageDetails, error) {
 	return &f.details, f.err
 }
 
-func (f *fakeInspectContainerManager) IndexImageManifests(*Image) ([]string, error) {
+func (f *fakeInspectContainerManager) IndexImageManifests(imageId string) ([]string, error) {
+	f.indexIds = append(f.indexIds, imageId)
 	return f.platformManifests, f.manifestsErr
 }
 
@@ -275,7 +278,7 @@ func TestPullOnXrayBlockIsWarning(t *testing.T) {
 }
 
 func TestBuildFromPlatformFolderOnXrayBlock(t *testing.T) {
-	labib, manager, _ := newXrayBlockedListBuilder(t)
+	labib, manager, containerManager := newXrayBlockedListBuilder(t)
 
 	buildInfo, err := labib.Build("")
 	require.NoError(t, err)
@@ -301,6 +304,8 @@ func TestBuildFromPlatformFolderOnXrayBlock(t *testing.T) {
 	sort.Strings(manager.taggedFiles)
 	assert.Equal(t, expectedTagged, manager.taggedFiles)
 	assert.Len(t, *labib.GetLayers(), 5)
+	// The platform images are listed from the index that matched list.manifest.json, by its id.
+	assert.Equal(t, []string{sha256Prefix + testListSha256}, containerManager.indexIds)
 }
 
 func TestBuildFromPlatformFolderOnXrayBlockReturnsBlockError(t *testing.T) {
